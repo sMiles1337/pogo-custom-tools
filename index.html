@@ -1,0 +1,1481 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="shadow">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Pokémon GO Shadow Level Tracker</title>
+  <meta name="description" content="Calculate your true Pokémon GO Shadow Level beyond research gates with lifetime XP tracking, pace estimation, and grinding tools.">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  
+  <!-- Google Fonts: Outfit & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+
+  <style>
+    /* --- CSS DESIGN SYSTEM & TOKENS --- */
+    :root {
+      --font-heading: 'Outfit', sans-serif;
+      --font-body: 'Inter', sans-serif;
+      
+      /* Theme Defaults (Shadow Aura) */
+      --bg-gradient: radial-gradient(circle at 50% -20%, #2e1065, #0f172a 65%);
+      --bg-color: #0f172a;
+      --card-bg: rgba(30, 27, 75, 0.45);
+      --card-border: rgba(168, 85, 247, 0.25);
+      --card-glow: rgba(168, 85, 247, 0.15);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent-primary: #c084fc;
+      --accent-secondary: #f43f5e;
+      --accent-gradient: linear-gradient(135deg, #a855f7, #ec4899);
+      --badge-reached: #10b981;
+      --badge-progress: #f59e0b;
+      --badge-locked: #64748b;
+      --radius: 16px;
+      --radius-sm: 10px;
+    }
+
+    [data-theme="purified"] {
+      --bg-gradient: radial-gradient(circle at 50% -20%, #e0f2fe, #f8fafc 70%);
+      --bg-color: #f8fafc;
+      --card-bg: rgba(255, 255, 255, 0.85);
+      --card-border: rgba(14, 165, 233, 0.3);
+      --card-glow: rgba(14, 165, 233, 0.15);
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      --accent-primary: #0284c7;
+      --accent-secondary: #06b6d4;
+      --accent-gradient: linear-gradient(135deg, #0284c7, #06b6d4);
+    }
+
+    [data-theme="mystic"] {
+      --bg-gradient: radial-gradient(circle at 50% -20%, #1e3a8a, #090d16 70%);
+      --bg-color: #090d16;
+      --card-bg: rgba(15, 23, 42, 0.6);
+      --card-border: rgba(56, 189, 248, 0.3);
+      --card-glow: rgba(56, 189, 248, 0.15);
+      --text-main: #f0f9ff;
+      --text-muted: #93c5fd;
+      --accent-primary: #38bdf8;
+      --accent-secondary: #2563eb;
+      --accent-gradient: linear-gradient(135deg, #38bdf8, #2563eb);
+    }
+
+    [data-theme="valor"] {
+      --bg-gradient: radial-gradient(circle at 50% -20%, #881337, #0f0709 70%);
+      --bg-color: #0f0709;
+      --card-bg: rgba(36, 11, 16, 0.6);
+      --card-border: rgba(244, 63, 94, 0.3);
+      --card-glow: rgba(244, 63, 94, 0.15);
+      --text-main: #fff1f2;
+      --text-muted: #fda4af;
+      --accent-primary: #fb7185;
+      --accent-secondary: #e11d48;
+      --accent-gradient: linear-gradient(135deg, #fb7185, #e11d48);
+    }
+
+    [data-theme="instinct"] {
+      --bg-gradient: radial-gradient(circle at 50% -20%, #713f12, #0d0b04 70%);
+      --bg-color: #0d0b04;
+      --card-bg: rgba(30, 24, 8, 0.6);
+      --card-border: rgba(234, 179, 8, 0.3);
+      --card-glow: rgba(234, 179, 8, 0.15);
+      --text-main: #fefce8;
+      --text-muted: #fde047;
+      --accent-primary: #facc15;
+      --accent-secondary: #eab308;
+      --accent-gradient: linear-gradient(135deg, #facc15, #ca8a04);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: var(--font-body);
+      background: var(--bg-color);
+      background-image: var(--bg-gradient);
+      background-attachment: fixed;
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 12px 12px 60px 12px;
+      line-height: 1.5;
+    }
+
+    .app-container {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* --- GLASS CARD UTILITY --- */
+    .glass-card {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      box-shadow: 0 8px 32px 0 var(--card-glow);
+      border-radius: var(--radius);
+      padding: 20px;
+      transition: all 0.3s ease;
+    }
+
+    /* --- HEADER & THEMES --- */
+    header {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 0;
+    }
+
+    .brand-title {
+      font-family: var(--font-heading);
+      font-size: 1.75rem;
+      font-weight: 800;
+      background: var(--accent-gradient);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-subtitle {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .theme-picker {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+      background: rgba(0, 0, 0, 0.2);
+      padding: 4px;
+      border-radius: 20px;
+      border: 1px solid var(--card-border);
+    }
+
+    .theme-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+
+    .theme-btn:hover, .theme-btn.active {
+      transform: scale(1.15);
+      border-color: #fff;
+    }
+
+    .theme-btn[data-t="shadow"] { background: linear-gradient(135deg, #a855f7, #ec4899); }
+    .theme-btn[data-t="purified"] { background: linear-gradient(135deg, #0284c7, #06b6d4); }
+    .theme-btn[data-t="mystic"] { background: linear-gradient(135deg, #38bdf8, #1d4ed8); }
+    .theme-btn[data-t="valor"] { background: linear-gradient(135deg, #fb7185, #e11d48); }
+    .theme-btn[data-t="instinct"] { background: linear-gradient(135deg, #facc15, #ca8a04); }
+
+    /* --- HERO SUMMARY CARD --- */
+    .hero-card {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .hero-card::after {
+      content: '';
+      position: absolute;
+      top: -50%;
+      right: -30%;
+      width: 200px;
+      height: 200px;
+      background: var(--accent-primary);
+      filter: blur(80px);
+      opacity: 0.2;
+      pointer-events: none;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+    }
+
+    .level-badge-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .level-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .level-number {
+      font-family: var(--font-heading);
+      font-size: 2.8rem;
+      font-weight: 900;
+      line-height: 1.1;
+      color: var(--accent-primary);
+      text-shadow: 0 0 20px var(--card-glow);
+    }
+
+    .shadow-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.75rem;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-weight: 600;
+      background: rgba(168, 85, 247, 0.2);
+      color: var(--accent-primary);
+      border: 1px solid var(--card-border);
+    }
+
+    .target-box {
+      text-align: right;
+    }
+
+    .target-val {
+      font-family: var(--font-heading);
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    /* --- PROGRESS BAR --- */
+    .progress-container {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .progress-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .progress-pct {
+      color: var(--accent-primary);
+    }
+
+    .progress-track {
+      height: 14px;
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: 10px;
+      overflow: hidden;
+      padding: 2px;
+      border: 1px solid var(--card-border);
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent-gradient);
+      border-radius: 8px;
+      width: 0%;
+      transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 0 12px var(--accent-primary);
+    }
+
+    .xp-remaining-banner {
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+    }
+
+    .rem-val {
+      font-weight: 700;
+      color: var(--accent-primary);
+      font-family: var(--font-heading);
+      font-size: 1rem;
+    }
+
+    /* --- INPUT SECTION --- */
+    .input-card {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .input-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .input-title {
+      font-family: var(--font-heading);
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .xp-field-wrapper {
+      position: relative;
+    }
+
+    .xp-input {
+      width: 100%;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1.5px solid var(--card-border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      font-family: var(--font-heading);
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--text-main);
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .xp-input:focus {
+      border-color: var(--accent-primary);
+      box-shadow: 0 0 16px var(--card-glow);
+    }
+
+    .quick-actions {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .btn {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--card-border);
+      color: var(--text-main);
+      padding: 10px 6px;
+      border-radius: var(--radius-sm);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+      transform: translateY(-1px);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-add {
+      background: rgba(168, 85, 247, 0.15);
+      border-color: rgba(168, 85, 247, 0.3);
+      color: var(--accent-primary);
+    }
+
+    .btn-sub {
+      background: rgba(244, 63, 94, 0.12);
+      border-color: rgba(244, 63, 94, 0.3);
+      color: #fda4af;
+    }
+
+    .btn-undo {
+      grid-column: span 4;
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-muted);
+      font-size: 0.8rem;
+    }
+
+    /* --- PINNED TARGET GOAL --- */
+    .goal-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: rgba(0, 0, 0, 0.2);
+    }
+
+    .goal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .goal-select {
+      background: rgba(0, 0, 0, 0.4);
+      border: 1px solid var(--card-border);
+      color: var(--text-main);
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .goal-stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .stat-pill {
+      background: rgba(0, 0, 0, 0.25);
+      padding: 10px;
+      border-radius: var(--radius-sm);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .stat-title {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .stat-val {
+      font-family: var(--font-heading);
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--accent-primary);
+    }
+
+    /* --- TABBED NAVIGATION --- */
+    .nav-tabs {
+      display: flex;
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: var(--radius);
+      padding: 4px;
+      gap: 4px;
+      border: 1px solid var(--card-border);
+      overflow-x: auto;
+      scroll-snap-type: x mandatory;
+    }
+
+    .nav-tab {
+      flex: 1;
+      min-width: max-content;
+      text-align: center;
+      padding: 10px 14px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+
+    .nav-tab.active {
+      background: var(--accent-gradient);
+      color: #fff;
+      box-shadow: 0 4px 12px var(--card-glow);
+    }
+
+    .tab-content {
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .tab-content.active {
+      display: flex;
+    }
+
+    /* --- PROGRESSION TABLE --- */
+    .table-container {
+      overflow-x: auto;
+    }
+
+    .level-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      text-align: left;
+    }
+
+    .level-table th {
+      padding: 10px 12px;
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      border-bottom: 1px solid var(--card-border);
+    }
+
+    .level-table td {
+      padding: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    }
+
+    .level-table tr.current-tier {
+      background: rgba(168, 85, 247, 0.12);
+      font-weight: 700;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 12px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .badge-reached { background: rgba(16, 185, 129, 0.2); color: var(--badge-reached); border: 1px solid var(--badge-reached); }
+    .badge-progress { background: rgba(245, 158, 11, 0.2); color: var(--badge-progress); border: 1px solid var(--badge-progress); }
+    .badge-locked { background: rgba(100, 116, 139, 0.2); color: var(--badge-locked); border: 1px solid var(--badge-locked); }
+
+    /* --- HISTORY & LOG --- */
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+
+    .history-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.2);
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 0.8rem;
+    }
+
+    .del-btn {
+      color: var(--accent-secondary);
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-weight: bold;
+      font-size: 0.9rem;
+      padding: 0 4px;
+    }
+
+    /* --- GAMIFIED & CALCULATORS --- */
+    .calc-card-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .calc-item {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .calc-icon {
+      font-size: 1.4rem;
+    }
+
+    .calc-num {
+      font-family: var(--font-heading);
+      font-size: 1.2rem;
+      font-weight: 800;
+      color: var(--accent-primary);
+    }
+
+    .calc-desc {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    /* --- EVENT CALC TOGGLES --- */
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.2);
+      padding: 12px;
+      border-radius: var(--radius-sm);
+    }
+
+    .multiplier-select {
+      display: flex;
+      gap: 6px;
+    }
+
+    .mult-btn {
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      border-radius: 6px;
+      border: 1px solid var(--card-border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-main);
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .mult-btn.active {
+      background: var(--accent-primary);
+      color: #0f172a;
+    }
+
+    /* --- MODAL --- */
+    .modal-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(8px);
+      display: none;
+      justify-content: center;
+      align-items: center;
+      z-index: 100;
+      padding: 16px;
+    }
+
+    .modal-overlay.active {
+      display: flex;
+    }
+
+    .modal-box {
+      width: 100%;
+      max-width: 400px;
+      background: var(--bg-color);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* --- FOOTER --- */
+    footer {
+      text-align: center;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="app-container">
+
+    <!-- HEADER & THEME SWITCHER -->
+    <header>
+      <div class="brand-title">
+        <span>🔮</span> Pokémon GO Shadow Level
+      </div>
+      <div class="brand-subtitle">True Level Tracker Beyond Research Gates</div>
+      <div class="theme-picker" title="Switch Theme">
+        <button class="theme-btn active" data-t="shadow" title="Shadow Aura"></button>
+        <button class="theme-btn" data-t="purified" title="Purified Light"></button>
+        <button class="theme-btn" data-t="mystic" title="Team Mystic"></button>
+        <button class="theme-btn" data-t="valor" title="Team Valor"></button>
+        <button class="theme-btn" data-t="instinct" title="Team Instinct"></button>
+      </div>
+    </header>
+
+    <!-- HERO LEVEL SUMMARY CARD -->
+    <section class="glass-card hero-card">
+      <div class="hero-top">
+        <div class="level-badge-group">
+          <span class="level-label">Current Shadow Level</span>
+          <span class="level-number" id="lbl-current-level">L70</span>
+          <div class="shadow-tag" id="tag-shadow-status">🔮 Shadow Active</div>
+        </div>
+        <div class="target-box">
+          <span class="level-label">Next Target</span>
+          <div class="target-val" id="lbl-next-target">Level 71</div>
+          <div style="font-size: 0.75rem; color: var(--text-muted);" id="lbl-target-xp">93,853,000 XP</div>
+        </div>
+      </div>
+
+      <div class="progress-container">
+        <div class="progress-labels">
+          <span>Tier Progress</span>
+          <span class="progress-pct" id="lbl-progress-pct">0.0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="bar-progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="xp-remaining-banner">
+        <span>Remaining to Level <span id="lbl-rem-target-num">71</span>:</span>
+        <span class="rem-val" id="lbl-remaining-xp">8,000,000 XP</span>
+      </div>
+    </section>
+
+    <!-- MAIN XP INPUT CARD -->
+    <section class="glass-card input-card">
+      <div class="input-header">
+        <span class="input-title">Lifetime Total XP</span>
+        <span style="font-size: 0.75rem; color: var(--text-muted);" id="lbl-last-updated">Updated just now</span>
+      </div>
+
+      <div class="xp-field-wrapper">
+        <input type="text" id="input-xp" class="xp-input" placeholder="85,853,000" inputmode="numeric">
+      </div>
+
+      <div class="quick-actions">
+        <button class="btn btn-add" id="btn-add-100k">+100K</button>
+        <button class="btn btn-add" id="btn-add-500k">+500K</button>
+        <button class="btn btn-add" id="btn-add-1m">+1M</button>
+        <button class="btn btn-add" id="btn-add-5m">+5M</button>
+
+        <button class="btn btn-sub" id="btn-sub-100k">-100K</button>
+        <button class="btn btn-sub" id="btn-sub-500k">-500K</button>
+        <button class="btn btn-sub" id="btn-sub-1m">-1M</button>
+        <button class="btn btn-sub" id="btn-sub-5m">-5M</button>
+
+        <button class="btn btn-undo" id="btn-undo">↩ Undo Last Action</button>
+      </div>
+    </section>
+
+    <!-- PINNED TARGET GOAL -->
+    <section class="glass-card goal-card">
+      <div class="goal-header">
+        <span style="font-family: var(--font-heading); font-weight: 700; font-size: 0.95rem;">🎯 Pinned Target Goal</span>
+        <select id="select-pinned-goal" class="goal-select">
+          <!-- Populated by JS -->
+        </select>
+      </div>
+      <div class="goal-stats">
+        <div class="stat-pill">
+          <span class="stat-title">Remaining XP to Goal</span>
+          <span class="stat-val" id="lbl-goal-rem-xp">0 XP</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-title">Est. Completion Date</span>
+          <span class="stat-val" id="lbl-goal-est-date">Calculating...</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- NAVIGATION TABS -->
+    <nav class="nav-tabs">
+      <div class="nav-tab active" data-tab="tab-table">📊 Progression Table</div>
+      <div class="nav-tab" data-tab="tab-pace">⏱️ Pace & History</div>
+      <div class="nav-tab" data-tab="tab-event">⚡ Event Calculator</div>
+      <div class="nav-tab" data-tab="tab-breakdown">🎯 Grinding Tasks</div>
+      <div class="nav-tab" data-tab="tab-settings">⚙️ Data Settings</div>
+    </nav>
+
+    <!-- TAB 1: PROGRESSION TABLE -->
+    <section id="tab-table" class="glass-card tab-content active">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <span style="font-weight: 700; font-family: var(--font-heading);">Level Progression (Levels 1 – 80)</span>
+        <select id="filter-level-range" class="goal-select" style="font-size: 0.75rem; padding: 4px 8px;">
+          <option value="all">All Levels (1-80)</option>
+          <option value="shadow" selected>Shadow Levels (70-80)</option>
+          <option value="standard">Standard Levels (1-50)</option>
+        </select>
+      </div>
+      <div class="table-container">
+        <table class="level-table">
+          <thead>
+            <tr>
+              <th>Level</th>
+              <th>Cumulative XP</th>
+              <th>Status</th>
+              <th>XP Remaining</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-level-rows">
+            <!-- Rendered by JS -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 2: PACE & HISTORY -->
+    <section id="tab-pace" class="glass-card tab-content">
+      <span style="font-weight: 700; font-family: var(--font-heading);">Grinding Pace & History</span>
+      
+      <div class="goal-stats">
+        <div class="stat-pill">
+          <span class="stat-title">Daily XP Rate</span>
+          <span class="stat-val" id="lbl-daily-rate">0 XP/day</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-title">Days to Level 80</span>
+          <span class="stat-val" id="lbl-days-to-80">-- days</span>
+        </div>
+      </div>
+
+      <span style="font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-top: 8px;">XP Activity Log</span>
+      <div class="history-list" id="history-log-list">
+        <!-- Rendered by JS -->
+      </div>
+    </section>
+
+    <!-- TAB 3: EVENT CALCULATOR -->
+    <section id="tab-event" class="glass-card tab-content">
+      <span style="font-weight: 700; font-family: var(--font-heading);">Event XP Multiplier Calculator</span>
+      <p style="font-size: 0.8rem; color: var(--text-muted);">See how fast you'll level up during XP events!</p>
+
+      <div class="toggle-row">
+        <span style="font-size: 0.85rem; font-weight: 600;">Catch XP Event:</span>
+        <div class="multiplier-select">
+          <button class="mult-btn active" data-mult="1">1x</button>
+          <button class="mult-btn" data-mult="2">2x</button>
+          <button class="mult-btn" data-mult="3">3x</button>
+          <button class="mult-btn" data-mult="4">4x</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <span style="font-size: 0.85rem; font-weight: 600;">Lucky Egg Active (2x):</span>
+        <input type="checkbox" id="chk-lucky-egg" style="width: 20px; height: 20px; accent-color: var(--accent-primary); cursor: pointer;">
+      </div>
+
+      <div class="calc-card-grid">
+        <div class="calc-item">
+          <span class="calc-icon">🎯</span>
+          <span class="calc-num" id="calc-xp-per-catch">1,000 XP</span>
+          <span class="calc-desc">Per Excellent Catch</span>
+        </div>
+        <div class="calc-item">
+          <span class="calc-icon">⚡</span>
+          <span class="calc-num" id="calc-catches-needed">0</span>
+          <span class="calc-desc">Excellent Catches to Next Level</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: GAMIFIED TASK BREAKDOWN -->
+    <section id="tab-breakdown" class="glass-card tab-content">
+      <span style="font-weight: 700; font-family: var(--font-heading);">Grinding Tasks Equivalent</span>
+      <p style="font-size: 0.8rem; color: var(--text-muted);">What you need to reach your next level target:</p>
+
+      <div class="calc-card-grid">
+        <div class="calc-item">
+          <span class="calc-icon">🎯</span>
+          <span class="calc-num" id="task-excellent-throws">0</span>
+          <span class="calc-desc">Excellent Catches (1,000 XP)</span>
+        </div>
+        <div class="calc-item">
+          <span class="calc-icon">⚔️</span>
+          <span class="calc-num" id="task-raids">0</span>
+          <span class="calc-desc">5-Star / Legendary Raids (10,000 XP)</span>
+        </div>
+        <div class="calc-item">
+          <span class="calc-icon">💛</span>
+          <span class="calc-num" id="task-best-friends">0</span>
+          <span class="calc-desc">Best Friend Level-Ups (100,000 XP)</span>
+        </div>
+        <div class="calc-item">
+          <span class="calc-icon">🥚</span>
+          <span class="calc-num" id="task-egg-raids">0</span>
+          <span class="calc-desc">Raids w/ Lucky Egg (20,000 XP)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: DATA SETTINGS -->
+    <section id="tab-settings" class="glass-card tab-content">
+      <span style="font-weight: 700; font-family: var(--font-heading);">Data Management & Offline PWA</span>
+      
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <button class="btn" id="btn-export-json">📥 Export Tracker Data (JSON)</button>
+        <button class="btn" id="btn-import-json">📤 Import Tracker Data (JSON)</button>
+        <input type="file" id="file-import" accept=".json" style="display: none;">
+        <button class="btn btn-sub" id="btn-clear-modal" style="margin-top: 8px;">🗑️ Clear Saved Tracker Data</button>
+      </div>
+
+      <div style="font-size: 0.75rem; color: var(--text-muted); text-align: center; margin-top: 10px;" id="lbl-pwa-status">
+        Service Worker Active • Offline Ready
+      </div>
+    </section>
+
+    <footer>
+      Pokémon GO Shadow Level Tracker • 100% Offline Client-Side Privacy
+    </footer>
+
+  </div>
+
+  <!-- MODAL: CONFIRM CLEAR DATA -->
+  <div class="modal-overlay" id="modal-clear">
+    <div class="modal-box">
+      <h3 style="font-family: var(--font-heading); color: var(--accent-secondary);">Clear All Tracker Data?</h3>
+      <p style="font-size: 0.85rem; color: var(--text-muted);">This will reset your stored lifetime XP and activity history. This action cannot be undone unless you exported a JSON backup.</p>
+      <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px;">
+        <button class="btn" id="btn-cancel-clear">Cancel</button>
+        <button class="btn btn-sub" id="btn-confirm-clear">Reset Everything</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- APPLICATION LOGIC SCRIPT -->
+  <script>
+    // --- 1. HARDCODED LEVEL THRESHOLDS DATA MODEL ---
+    const LEVEL_DATA = [
+      { level: 1, reqXP: 0, cumXP: 0 },
+      { level: 2, reqXP: 1000, cumXP: 1000 },
+      { level: 3, reqXP: 2000, cumXP: 3000 },
+      { level: 4, reqXP: 3000, cumXP: 6000 },
+      { level: 5, reqXP: 4000, cumXP: 10000 },
+      { level: 6, reqXP: 5000, cumXP: 15000 },
+      { level: 7, reqXP: 6000, cumXP: 21000 },
+      { level: 8, reqXP: 7000, cumXP: 28000 },
+      { level: 9, reqXP: 8000, cumXP: 36000 },
+      { level: 10, reqXP: 9000, cumXP: 45000 },
+      { level: 11, reqXP: 10000, cumXP: 55000 },
+      { level: 12, reqXP: 10000, cumXP: 65000 },
+      { level: 13, reqXP: 10000, cumXP: 75000 },
+      { level: 14, reqXP: 10000, cumXP: 85000 },
+      { level: 15, reqXP: 15000, cumXP: 100000 },
+      { level: 16, reqXP: 20000, cumXP: 120000 },
+      { level: 17, reqXP: 20000, cumXP: 140000 },
+      { level: 18, reqXP: 20000, cumXP: 160000 },
+      { level: 19, reqXP: 25000, cumXP: 185000 },
+      { level: 20, reqXP: 25000, cumXP: 210000 },
+      { level: 21, reqXP: 50000, cumXP: 260000 },
+      { level: 22, reqXP: 75000, cumXP: 335000 },
+      { level: 23, reqXP: 100000, cumXP: 435000 },
+      { level: 24, reqXP: 125000, cumXP: 560000 },
+      { level: 25, reqXP: 150000, cumXP: 710000 },
+      { level: 26, reqXP: 190000, cumXP: 900000 },
+      { level: 27, reqXP: 200000, cumXP: 1100000 },
+      { level: 28, reqXP: 250000, cumXP: 1350000 },
+      { level: 29, reqXP: 300000, cumXP: 1650000 },
+      { level: 30, reqXP: 350000, cumXP: 2000000 },
+      { level: 31, reqXP: 500000, cumXP: 2500000 },
+      { level: 32, reqXP: 500000, cumXP: 3000000 },
+      { level: 33, reqXP: 750000, cumXP: 3750000 },
+      { level: 34, reqXP: 1000000, cumXP: 4750000 },
+      { level: 35, reqXP: 1250000, cumXP: 6000000 },
+      { level: 36, reqXP: 1500000, cumXP: 7500000 },
+      { level: 37, reqXP: 2000000, cumXP: 9500000 },
+      { level: 38, reqXP: 2500000, cumXP: 12000000 },
+      { level: 39, reqXP: 3000000, cumXP: 15000000 },
+      { level: 40, reqXP: 5000000, cumXP: 20000000 },
+      { level: 41, reqXP: 6000000, cumXP: 26000000 },
+      { level: 42, reqXP: 7500000, cumXP: 33500000 },
+      { level: 43, reqXP: 9000000, cumXP: 42500000 },
+      { level: 44, reqXP: 10500000, cumXP: 53000000 },
+      { level: 45, reqXP: 12000000, cumXP: 65000000 },
+      { level: 46, reqXP: 13500000, cumXP: 78500000 },
+      { level: 47, reqXP: 15000000, cumXP: 93500000 },
+      { level: 48, reqXP: 16500000, cumXP: 110000000 },
+      { level: 49, reqXP: 18000000, cumXP: 128000000 },
+      { level: 50, reqXP: 48000000, cumXP: 176000000 },
+      // Bridging levels up to 70 for linear/heuristic progression
+      { level: 51, reqXP: 3500000, cumXP: 23500000 },
+      { level: 52, reqXP: 3700000, cumXP: 27200000 },
+      { level: 53, reqXP: 3900000, cumXP: 31100000 },
+      { level: 54, reqXP: 4100000, cumXP: 35200000 },
+      { level: 55, reqXP: 4300000, cumXP: 39500000 },
+      { level: 56, reqXP: 4500000, cumXP: 44000000 },
+      { level: 57, reqXP: 4700000, cumXP: 48700000 },
+      { level: 58, reqXP: 4900000, cumXP: 53600000 },
+      { level: 59, reqXP: 5100000, cumXP: 58700000 },
+      { level: 60, reqXP: 5300000, cumXP: 64000000 },
+      { level: 61, reqXP: 5500000, cumXP: 69500000 },
+      { level: 62, reqXP: 5700000, cumXP: 75200000 },
+      { level: 63, reqXP: 5900000, cumXP: 81100000 },
+      { level: 64, reqXP: 6100000, cumXP: 87200000 },
+      { level: 65, reqXP: 6300000, cumXP: 93500000 },
+      { level: 66, reqXP: 6500000, cumXP: 100000000 },
+      { level: 67, reqXP: 6700000, cumXP: 106700000 },
+      { level: 68, reqXP: 6900000, cumXP: 113600000 },
+      { level: 69, reqXP: 7100000, cumXP: 120700000 },
+      // SHADOW LEVELS 70 - 80 HARDCODED HANDOFF SPEC
+      { level: 70, reqXP: 0, cumXP: 85853000 },
+      { level: 71, reqXP: 8000000, cumXP: 93853000 },
+      { level: 72, reqXP: 8750000, cumXP: 102603000 },
+      { level: 73, reqXP: 9500000, cumXP: 112103000 },
+      { level: 74, reqXP: 10250000, cumXP: 122353000 },
+      { level: 75, reqXP: 11000000, cumXP: 133353000 },
+      { level: 76, reqXP: 12000000, cumXP: 145353000 },
+      { level: 77, reqXP: 13000000, cumXP: 158353000 },
+      { level: 78, reqXP: 14000000, cumXP: 172353000 },
+      { level: 79, reqXP: 15000000, cumXP: 187353000 },
+      { level: 80, reqXP: 16000000, cumXP: 203353000 }
+    ];
+
+    // --- 2. STATE MANAGEMENT ---
+    const DEFAULT_STATE = {
+      xp: 85853000,
+      theme: 'shadow',
+      pinnedGoal: 80,
+      history: [],
+      undoStack: [],
+      catchMultiplier: 1,
+      luckyEgg: false
+    };
+
+    let state = { ...DEFAULT_STATE };
+
+    function loadState() {
+      const saved = localStorage.getItem('pogo_shadow_tracker_data');
+      if (saved) {
+        try {
+          state = { ...DEFAULT_STATE, ...JSON.parse(saved) };
+        } catch (e) {
+          console.error("Failed to parse saved state", e);
+        }
+      }
+    }
+
+    function saveState() {
+      localStorage.setItem('pogo_shadow_tracker_data', JSON.stringify(state));
+    }
+
+    // --- 3. UTILITY FUNCTIONS ---
+    function formatNumber(num) {
+      return new Intl.NumberFormat().format(Math.max(0, Math.floor(num)));
+    }
+
+    function parseFormattedNumber(str) {
+      return parseInt(str.replace(/[^0-9]/g, ''), 10) || 0;
+    }
+
+    function getLevelInfo(totalXP) {
+      // Find highest level reached
+      let currentLevelObj = LEVEL_DATA[0];
+      let nextLevelObj = LEVEL_DATA[1];
+
+      // Check if user is in shadow levels (>= 85.853M XP)
+      const shadowThreshold = 85853000;
+      const isShadowActive = totalXP >= shadowThreshold;
+
+      if (isShadowActive) {
+        // Iterate only through Shadow Levels 70-80
+        const shadowLevels = LEVEL_DATA.filter(l => l.level >= 70);
+        for (let i = 0; i < shadowLevels.length; i++) {
+          if (totalXP >= shadowLevels[i].cumXP) {
+            currentLevelObj = shadowLevels[i];
+            nextLevelObj = shadowLevels[i + 1] || shadowLevels[i];
+          }
+        }
+      } else {
+        // Standard levels 1-69
+        for (let i = 0; i < LEVEL_DATA.length; i++) {
+          if (LEVEL_DATA[i].level >= 70) break;
+          if (totalXP >= LEVEL_DATA[i].cumXP) {
+            currentLevelObj = LEVEL_DATA[i];
+            nextLevelObj = LEVEL_DATA[i + 1] || LEVEL_DATA[i];
+          }
+        }
+      }
+
+      const isMaxLevel = currentLevelObj.level === 80;
+      const prevThreshold = currentLevelObj.cumXP;
+      const nextThreshold = nextLevelObj.cumXP;
+      const tierRequiredXP = nextThreshold - prevThreshold;
+      const gainedInTier = totalXP - prevThreshold;
+      const remainingXP = Math.max(0, nextThreshold - totalXP);
+      const progressPct = isMaxLevel ? 100 : Math.min(100, Math.max(0, (gainedInTier / (tierRequiredXP || 1)) * 100));
+
+      return {
+        currentLevel: currentLevelObj.level,
+        nextLevel: isMaxLevel ? 80 : nextLevelObj.level,
+        currentThreshold: prevThreshold,
+        nextThreshold: nextThreshold,
+        remainingXP: remainingXP,
+        progressPct: progressPct,
+        isShadowActive: isShadowActive,
+        isMaxLevel: isMaxLevel
+      };
+    }
+
+    // --- 4. RENDER UI ---
+    function render() {
+      const info = getLevelInfo(state.xp);
+
+      // Theme
+      document.documentElement.setAttribute('data-theme', state.theme);
+      document.querySelectorAll('.theme-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.t === state.theme);
+      });
+
+      // Header summary
+      document.getElementById('lbl-current-level').textContent = `L${info.currentLevel}`;
+      document.getElementById('lbl-next-target').textContent = info.isMaxLevel ? 'Level 80 (Max)' : `Level ${info.nextLevel}`;
+      document.getElementById('lbl-target-xp').textContent = `${formatNumber(info.nextThreshold)} XP`;
+      document.getElementById('bar-progress-fill').style.width = `${info.progressPct.toFixed(1)}%`;
+      document.getElementById('lbl-progress-pct').textContent = `${info.progressPct.toFixed(1)}%`;
+      document.getElementById('lbl-rem-target-num').textContent = info.nextLevel;
+      document.getElementById('lbl-remaining-xp').textContent = `${formatNumber(info.remainingXP)} XP`;
+
+      // Status tag
+      const tagStatus = document.getElementById('tag-shadow-status');
+      if (info.isShadowActive) {
+        tagStatus.textContent = '🔮 Shadow Active';
+        tagStatus.style.background = 'rgba(168, 85, 247, 0.2)';
+        tagStatus.style.color = 'var(--accent-primary)';
+      } else {
+        const to70 = Math.max(0, 85853000 - state.xp);
+        tagStatus.textContent = `⭐ Standard Tier (${formatNumber(to70)} to L70)`;
+        tagStatus.style.background = 'rgba(245, 158, 11, 0.2)';
+        tagStatus.style.color = '#f59e0b';
+      }
+
+      // Input field (formatted)
+      const activeEl = document.activeElement;
+      const inputEl = document.getElementById('input-xp');
+      if (activeEl !== inputEl) {
+        inputEl.value = formatNumber(state.xp);
+      }
+
+      // Pinned Goal Selector & Stats
+      renderPinnedGoal(info);
+
+      // Progression Table
+      renderTable();
+
+      // Pace & History
+      renderPaceAndHistory();
+
+      // Calculators
+      renderCalculators(info);
+
+      // Event Multipliers UI
+      document.querySelectorAll('.mult-btn').forEach(btn => {
+        btn.classList.toggle('active', parseInt(btn.dataset.mult, 10) === state.catchMultiplier);
+      });
+      document.getElementById('chk-lucky-egg').checked = state.luckyEgg;
+    }
+
+    function renderPinnedGoal(info) {
+      const select = document.getElementById('select-pinned-goal');
+      if (select.children.length === 0) {
+        // Populate options 70-80
+        for (let l = 71; l <= 80; l++) {
+          const opt = document.createElement('option');
+          opt.value = l;
+          opt.textContent = `Target: Level ${l}`;
+          select.appendChild(opt);
+        }
+        select.value = state.pinnedGoal;
+        select.addEventListener('change', (e) => {
+          state.pinnedGoal = parseInt(e.target.value, 10);
+          saveState();
+          render();
+        });
+      }
+
+      const targetObj = LEVEL_DATA.find(l => l.level === state.pinnedGoal) || LEVEL_DATA[LEVEL_DATA.length - 1];
+      const goalRemXP = Math.max(0, targetObj.cumXP - state.xp);
+      document.getElementById('lbl-goal-rem-xp').textContent = `${formatNumber(goalRemXP)} XP`;
+
+      // Pace projection
+      const dailyRate = calculateDailyXP();
+      const estDateLbl = document.getElementById('lbl-goal-est-date');
+      if (goalRemXP === 0) {
+        estDateLbl.textContent = '🎉 Reached!';
+      } else if (dailyRate <= 0) {
+        estDateLbl.textContent = 'Need more logs';
+      } else {
+        const daysLeft = Math.ceil(goalRemXP / dailyRate);
+        const estDate = new Date();
+        estDate.setDate(estDate.getDate() + daysLeft);
+        estDateLbl.textContent = estDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      }
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('tbody-level-rows');
+      tbody.innerHTML = '';
+
+      const filterMode = document.getElementById('filter-level-range').value;
+      let displayLevels = LEVEL_DATA;
+      if (filterMode === 'shadow') {
+        displayLevels = LEVEL_DATA.filter(l => l.level >= 70);
+      } else if (filterMode === 'standard') {
+        displayLevels = LEVEL_DATA.filter(l => l.level <= 50);
+      }
+
+      displayLevels.forEach(row => {
+        const tr = document.createElement('tr');
+        const isReached = state.xp >= row.cumXP;
+        
+        let statusBadge = `<span class="badge badge-locked">Locked</span>`;
+        let remXPStr = formatNumber(Math.max(0, row.cumXP - state.xp)) + ' XP';
+
+        const info = getLevelInfo(state.xp);
+        if (isReached) {
+          statusBadge = `<span class="badge badge-reached">Reached</span>`;
+          remXPStr = 'Done ✓';
+        } else if (row.level === info.nextLevel) {
+          statusBadge = `<span class="badge badge-progress">In Progress</span>`;
+          tr.classList.add('current-tier');
+        }
+
+        tr.innerHTML = `
+          <td style="font-weight: 700; color: var(--accent-primary);">L${row.level}</td>
+          <td>${formatNumber(row.cumXP)}</td>
+          <td>${statusBadge}</td>
+          <td>${remXPStr}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function calculateDailyXP() {
+      if (state.history.length < 2) return 0;
+      const sorted = [...state.history].sort((a, b) => a.time - b.time);
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const timeDiffDays = (last.time - first.time) / (1000 * 60 * 60 * 24);
+      const xpDiff = last.xp - first.xp;
+      
+      if (timeDiffDays <= 0.01 || xpDiff <= 0) return 0;
+      return Math.round(xpDiff / Math.max(1, timeDiffDays));
+    }
+
+    function renderPaceAndHistory() {
+      const dailyRate = calculateDailyXP();
+      document.getElementById('lbl-daily-rate').textContent = dailyRate > 0 ? `${formatNumber(dailyRate)} XP/day` : 'Add updates to track pace';
+
+      const remTo80 = Math.max(0, 203353000 - state.xp);
+      const daysLbl = document.getElementById('lbl-days-to-80');
+      if (remTo80 === 0) {
+        daysLbl.textContent = '🎉 Level 80!';
+      } else if (dailyRate > 0) {
+        daysLbl.textContent = `~${Math.ceil(remTo80 / dailyRate)} days`;
+      } else {
+        daysLbl.textContent = '-- days';
+      }
+
+      // History List
+      const logList = document.getElementById('history-log-list');
+      logList.innerHTML = '';
+      if (state.history.length === 0) {
+        logList.innerHTML = `<div style="font-size: 0.8rem; color: var(--text-muted); text-align: center; padding: 12px;">No activity logged yet. Use quick-add or edit XP to start logging.</div>`;
+        return;
+      }
+
+      [...state.history].reverse().forEach((item, idx) => {
+        const realIdx = state.history.length - 1 - idx;
+        const div = document.createElement('div');
+        div.className = 'history-item';
+        const dateStr = new Date(item.time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const deltaStr = item.delta ? (item.delta > 0 ? `+${formatNumber(item.delta)}` : formatNumber(item.delta)) : 'Manual Set';
+        
+        div.innerHTML = `
+          <div>
+            <div style="font-weight: 700;">${formatNumber(item.xp)} XP <span style="color: var(--accent-primary); font-size: 0.75rem;">(${deltaStr})</span></div>
+            <div style="font-size: 0.7rem; color: var(--text-muted);">${dateStr}</div>
+          </div>
+          <button class="del-btn" data-idx="${realIdx}" title="Delete log entry">✕</button>
+        `;
+        logList.appendChild(div);
+      });
+    }
+
+    function renderCalculators(info) {
+      // Event Catch XP
+      const baseExcellent = 1000;
+      const effectiveCatchXP = baseExcellent * state.catchMultiplier * (state.luckyEgg ? 2 : 1);
+      document.getElementById('calc-xp-per-catch').textContent = `${formatNumber(effectiveCatchXP)} XP`;
+
+      const catchesNeeded = Math.ceil(info.remainingXP / effectiveCatchXP);
+      document.getElementById('calc-catches-needed').textContent = formatNumber(catchesNeeded);
+
+      // Gamified Breakdown
+      document.getElementById('task-excellent-throws').textContent = formatNumber(Math.ceil(info.remainingXP / 1000));
+      document.getElementById('task-raids').textContent = formatNumber(Math.ceil(info.remainingXP / 10000));
+      document.getElementById('task-best-friends').textContent = formatNumber(Math.ceil(info.remainingXP / 100000));
+      document.getElementById('task-egg-raids').textContent = formatNumber(Math.ceil(info.remainingXP / 20000));
+    }
+
+    // --- 5. ACTIONS & EVENT LISTENERS ---
+    function updateXP(newXP, delta = 0) {
+      const sanitized = Math.max(0, Math.floor(newXP));
+      if (sanitized === state.xp) return;
+
+      state.undoStack.push(state.xp);
+      if (state.undoStack.length > 20) state.undoStack.shift();
+
+      state.xp = sanitized;
+      state.history.push({
+        time: Date.now(),
+        xp: state.xp,
+        delta: delta
+      });
+      if (state.history.length > 50) state.history.shift();
+
+      document.getElementById('lbl-last-updated').textContent = 'Updated just now';
+      saveState();
+      render();
+    }
+
+    // Input changes
+    const xpInput = document.getElementById('input-xp');
+    xpInput.addEventListener('change', (e) => {
+      const val = parseFormattedNumber(e.target.value);
+      updateXP(val, val - state.xp);
+    });
+
+    xpInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        xpInput.blur();
+      }
+    });
+
+    // Quick Add / Subtract
+    const actions = [
+      { id: 'btn-add-100k', delta: 100000 },
+      { id: 'btn-add-500k', delta: 500000 },
+      { id: 'btn-add-1m', delta: 1000000 },
+      { id: 'btn-add-5m', delta: 5000000 },
+      { id: 'btn-sub-100k', delta: -100000 },
+      { id: 'btn-sub-500k', delta: -500000 },
+      { id: 'btn-sub-1m', delta: -1000000 },
+      { id: 'btn-sub-5m', delta: -5000000 }
+    ];
+
+    actions.forEach(a => {
+      document.getElementById(a.id).addEventListener('click', () => {
+        updateXP(state.xp + a.delta, a.delta);
+      });
+    });
+
+    // Undo Action
+    document.getElementById('btn-undo').addEventListener('click', () => {
+      if (state.undoStack.length > 0) {
+        state.xp = state.undoStack.pop();
+        if (state.history.length > 0) state.history.pop();
+        saveState();
+        render();
+      }
+    });
+
+    // Theme Switcher
+    document.querySelectorAll('.theme-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.theme = btn.dataset.t;
+        saveState();
+        render();
+      });
+    });
+
+    // Table filter change
+    document.getElementById('filter-level-range').addEventListener('change', renderTable);
+
+    // Delete history entry
+    document.getElementById('history-log-list').addEventListener('click', (e) => {
+      if (e.target.classList.contains('del-btn')) {
+        const idx = parseInt(e.target.dataset.idx, 10);
+        state.history.splice(idx, 1);
+        saveState();
+        render();
+      }
+    });
+
+    // Event multipliers
+    document.querySelectorAll('.mult-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.catchMultiplier = parseInt(btn.dataset.mult, 10);
+        saveState();
+        render();
+      });
+    });
+
+    document.getElementById('chk-lucky-egg').addEventListener('change', (e) => {
+      state.luckyEgg = e.target.checked;
+      saveState();
+      render();
+    });
+
+    // Tabs Navigation
+    document.querySelectorAll('.nav-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+
+        tab.classList.add('active');
+        document.getElementById(tab.dataset.tab).classList.add('active');
+      });
+    });
+
+    // JSON Export / Import
+    document.getElementById('btn-export-json').addEventListener('click', () => {
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute("href", dataStr);
+      downloadAnchor.setAttribute("download", `pogo_shadow_level_backup_${new Date().toISOString().slice(0,10)}.json`);
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+    });
+
+    document.getElementById('btn-import-json').addEventListener('click', () => {
+      document.getElementById('file-import').click();
+    });
+
+    document.getElementById('file-import').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const imported = JSON.parse(event.target.result);
+          if (typeof imported.xp === 'number') {
+            state = { ...DEFAULT_STATE, ...imported };
+            saveState();
+            render();
+            alert("Tracker data imported successfully!");
+          }
+        } catch (err) {
+          alert("Invalid JSON file format.");
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    // Reset Confirmation Modal
+    const modalClear = document.getElementById('modal-clear');
+    document.getElementById('btn-clear-modal').addEventListener('click', () => {
+      modalClear.classList.add('active');
+    });
+
+    document.getElementById('btn-cancel-clear').addEventListener('click', () => {
+      modalClear.classList.remove('active');
+    });
+
+    document.getElementById('btn-confirm-clear').addEventListener('click', () => {
+      state = { ...DEFAULT_STATE };
+      localStorage.removeItem('pogo_shadow_tracker_data');
+      modalClear.classList.remove('active');
+      render();
+    });
+
+    // --- 6. PWA SERVICE WORKER REGISTRATION ---
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js')
+          .then(() => console.log('Service Worker Registered'))
+          .catch((err) => console.log('Service Worker Failed', err));
+      });
+    }
+
+    // INITIALIZE
+    loadState();
+    render();
+  </script>
+</body>
+</html>
