@@ -1,7 +1,7 @@
 {
-  "name": "Pokémon GO Shadow Level Tracker",
-  "short_name": "Shadow Level",
-  "description": "Calculate your true Pokémon GO level beyond research gates with lifetime XP tracking, pace estimation, and grinding tools.",
+  "name": "PoGo Toolkit",
+  "short_name": "PoGo Toolkit",
+  "description": "Offline-first Pokémon GO calculator suite: Shadow Level Tracker, Wild Catch Ring Decoder, and Raid Premier Ball Strategy Planner.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0f172a",
