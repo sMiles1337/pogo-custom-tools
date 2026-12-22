@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pogo-toolkit-v2';
+const CACHE_NAME = 'pogo-toolkit-v3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS_TO_CACHE = [
   './css/shell.css',
   './css/shadow-level.css',
   './css/catch-calc.css',
+  './css/gift-planner.css',
   './js/app.js',
   './js/registry.js',
   './js/storage.js',
@@ -17,7 +18,10 @@ const ASSETS_TO_CACHE = [
   './tools/shadow-level/index.js',
   './tools/catch-calc/catchMath.js',
   './tools/catch-calc/catchState.js',
-  './tools/catch-calc/index.js'
+  './tools/catch-calc/index.js',
+  './tools/gift-planner/giftLogic.js',
+  './tools/gift-planner/giftState.js',
+  './tools/gift-planner/index.js'
 ];
 
 self.addEventListener('install', (event) => {
