@@ -78,10 +78,14 @@ export function getEffectiveCaps(settings = {}) {
     settings.customOpenCap !== null && settings.customOpenCap !== undefined && settings.customOpenCap !== ''
       ? Math.max(1, Math.floor(Number(settings.customOpenCap)))
       : null;
+  const customSend =
+    settings.customSendCap !== null && settings.customSendCap !== undefined && settings.customSendCap !== ''
+      ? Math.max(1, Math.floor(Number(settings.customSendCap)))
+      : null;
 
   const maxHold = customHold ?? baseHold + holdBonus;
   const dailyOpenCap = customOpen ?? 30 + openBonus;
-  const dailySendSoftCap = 100 + sendBonus;
+  const dailySendCap = customSend ?? 100 + sendBonus;
 
   return {
     baseHold,
@@ -90,7 +94,8 @@ export function getEffectiveCaps(settings = {}) {
     sendBonus,
     maxHold,
     dailyOpenCap,
-    dailySendSoftCap,
+    dailySendCap,
+    dailySendSoftCap: dailySendCap,
   };
 }
 
@@ -156,6 +161,10 @@ export function createFriend(overrides = {}, todayKey = getLocalDateKey()) {
   return {
     id: overrides.id || generateFriendId(),
     name: String(overrides.name || '').trim(),
+    userId: String(overrides.userId || '').trim(),
+    nianticId: String(overrides.nianticId || '').trim(),
+    displayName: String(overrides.displayName || '').trim(),
+    gamesList: String(overrides.gamesList || '').trim(),
     tier,
     daysToNext: Number.isFinite(daysToNext) ? daysToNext : null,
     role,
@@ -453,6 +462,7 @@ export function buildSessionQueues({
   todayKey = getLocalDateKey(),
   opensRemaining = 30,
   giftsOnHand = 0,
+  sendsRemaining = null,
   strategyMode = 'evenRotation',
   skippedOpenIds = [],
   skippedSendIds = [],
@@ -462,7 +472,13 @@ export function buildSessionQueues({
   const skipSend = new Set(skippedSendIds);
 
   const openLimit = Math.max(0, Math.floor(Number(opensRemaining) || 0));
-  const sendLimit = Math.max(0, Math.floor(Number(giftsOnHand) || 0));
+  const heldCount = Math.max(0, Math.floor(Number(giftsOnHand) || 0));
+  const sendCapLeft =
+    sendsRemaining === null || sendsRemaining === undefined
+      ? heldCount
+      : Math.max(0, Math.floor(Number(sendsRemaining) || 0));
+  const sendLimit = Math.min(heldCount, sendCapLeft);
+  const sendLimitedBy = sendCapLeft < heldCount ? 'dailyCap' : heldCount < sendCapLeft ? 'giftsOnHand' : 'equal';
 
   // OPEN QUEUE
   const openEligible = friends
@@ -518,6 +534,8 @@ export function buildSessionQueues({
     openTotalEligible: openEligible.length,
     sendQueue: sendEligible.slice(0, sendLimit),
     sendTotalEligible: sendEligible.length,
+    effectiveSendLimit: sendLimit,
+    sendLimitedBy,
     returnGiftCount: sendEligible.filter((item) => item.isReturnGift).length,
   };
 }
@@ -670,15 +688,20 @@ export function evaluateTrimAudit(friends = [], todayKey = getLocalDateKey(), cu
 // --- CSV / TEXT PASTE IMPORT & EXPORT ---
 
 const HEADER_ALIASES = {
-  name: ['name', 'trainer', 'trainername', 'username', 'friend', 'ign'],
-  tier: ['tier', 'level', 'friendlevel', 'friendship', 'friendshiplevel', 'hearts'],
-  daysToNext: ['daystonext', 'days', 'remaining', 'pointstonext', 'daysremaining', 'ptsremaining'],
+  name: ['name', 'pgocodename', 'codename', 'trainer', 'trainername', 'username', 'friend', 'ign'],
+  userId: ['userid', 'uid'],
+  nianticId: ['nianticid', 'campfireid'],
+  displayName: ['displayname', 'scopelyname'],
+  gamesList: ['gameslist', 'games'],
+  tier: ['tier', 'level', 'friendlevel', 'friendship', 'friendshiplevel', 'fullfriendshiphearts', 'hearts'],
+  daysToNext: ['daystonext', 'days', 'remaining', 'pointstonext', 'pointsuntilnextlevel', 'daysremaining', 'ptsremaining'],
   role: ['role', 'type', 'category', 'mode'],
-  holdingMyGift: ['holdingmygift', 'holding', 'sentwaiting', 'unopenedfromme', 'giftfromme'],
-  hasGiftForMe: ['hasgiftforme', 'giftwaiting', 'giftforme', 'receivedgift', 'opengift'],
-  blueHaloToday: ['bluehalotoday', 'bluehalo', 'halo', 'interactedtoday'],
+  holdingMyGift: ['holdingmygift', 'holding', 'holdinggiftcannotreceivefromme', 'sentwaiting', 'unopenedfromme', 'giftfromme'],
+  hasGiftForMe: ['hasgiftforme', 'sentgiftavailableformetoopen', 'giftwaiting', 'giftforme', 'receivedgift', 'opengift'],
+  blueHaloToday: ['bluehalotoday', 'bluehalofor1222', 'bluehalo', 'halo', 'interactedtoday'],
   lastInteractionDate: ['lastinteractiondate', 'lastinteraction', 'lastactive'],
   lucky: ['lucky', 'luckyfriend'],
+  irl: ['irl', 'irlfriend'],
   remoteTradeReady: ['remotetradeready', 'remotetrade'],
   protected: ['protected', 'lock', 'locked', 'keep'],
   protectTags: ['protecttags', 'tags'],
@@ -801,28 +824,39 @@ export function parseImportText(rawText, { defaultTier = 0, defaultRole = 'both'
         : [];
 
       const blueHalo = parseBool(get('blueHaloToday'));
+      const rawHolding = parseBool(get('holdingMyGift'));
+      const isIrl = parseBool(get('irl'));
       const lastInteractionDate = isValidDateKey(get('lastInteractionDate'))
         ? get('lastInteractionDate')
         : blueHalo
           ? todayKey
           : null;
+      // If blue halo + holding are both true today, treat as sent-today (auto-clears tomorrow)
+      const lastSentDate = blueHalo && rawHolding ? todayKey : null;
+      const holdingMyGift = rawHolding && !(blueHalo && rawHolding);
 
       const tagsRaw = get('protectTags');
       const protectTags = tagsRaw
         ? String(tagsRaw).split(/[;|]/).map((s) => s.trim().toLowerCase()).filter(Boolean)
         : [];
+      if (isIrl && !protectTags.includes('irl')) protectTags.push('irl');
 
       records.push(
         createFriend(
           {
             name,
+            userId: get('userId'),
+            nianticId: get('nianticId'),
+            displayName: get('displayName'),
+            gamesList: get('gamesList'),
             tier: parseTierValue(get('tier'), defaultTier),
             daysToNext: get('daysToNext'),
             role: parseRoleValue(get('role'), defaultRole),
-            holdingMyGift: parseBool(get('holdingMyGift')),
+            holdingMyGift,
             hasGiftForMe: parseBool(get('hasGiftForMe')),
             lastInteractionDate,
-            lastOpenedDate: blueHalo && !parseBool(get('hasGiftForMe')) ? null : null,
+            lastSentDate,
+            lastOpenedDate: null,
             lucky: parseBool(get('lucky')),
             remoteTradeReady: parseBool(get('remoteTradeReady')),
             protected: parseBool(get('protected')) || protectTags.length > 0,
@@ -884,6 +918,10 @@ export function mergeImportedFriends(existingFriends, importedRecords, { duplica
       }
       result[idx] = {
         ...existing,
+        userId: rec.userId || existing.userId || '',
+        nianticId: rec.nianticId || existing.nianticId || '',
+        displayName: rec.displayName || existing.displayName || '',
+        gamesList: rec.gamesList || existing.gamesList || '',
         tier: rec.tier ?? existing.tier,
         daysToNext: rec.daysToNext !== null ? rec.daysToNext : existing.daysToNext,
         role: rec.role || existing.role,
@@ -893,6 +931,7 @@ export function mergeImportedFriends(existingFriends, importedRecords, { duplica
           : existing.holdingMyGiftSince,
         hasGiftForMe: rec.hasGiftForMe || existing.hasGiftForMe,
         lastInteractionDate: rec.lastInteractionDate || existing.lastInteractionDate,
+        lastSentDate: rec.lastSentDate || existing.lastSentDate,
         lucky: rec.lucky || existing.lucky,
         remoteTradeReady: rec.remoteTradeReady || existing.remoteTradeReady,
         protected: rec.protected || existing.protected,
@@ -949,14 +988,89 @@ export function getCsvTemplate() {
   return [headers.join(','), ...sampleRows.map((r) => r.map(escapeCsvCell).join(','))].join('\n');
 }
 
+/**
+ * Apply a bulk patch to all selected friend IDs.
+ * Supports: tier, role, hasGiftForMe, holdingMyGift, blueHaloToday, sentToday, lucky,
+ *           protected, addProtectTag, removeProtectTag
+ */
+export function applyBulkEdit(friends = [], selectedIds = [], patch = {}, todayKey = getLocalDateKey()) {
+  const idSet = new Set(selectedIds);
+  if (idSet.size === 0) return { friends, updatedCount: 0 };
+
+  let updatedCount = 0;
+  const nextFriends = friends.map((f) => {
+    if (!idSet.has(f.id)) return f;
+    updatedCount++;
+    let next = { ...f };
+
+    if (patch.tier !== undefined && patch.tier !== null && patch.tier !== '') {
+      const t = Math.max(0, Math.min(5, Math.floor(Number(patch.tier))));
+      next.tier = t;
+      if (t !== 5) next.remoteTradeReady = false;
+    }
+    if (patch.role && ['gift', 'raid', 'both'].includes(patch.role)) {
+      next.role = patch.role;
+    }
+    if (typeof patch.hasGiftForMe === 'boolean') {
+      next.hasGiftForMe = patch.hasGiftForMe;
+    }
+    if (typeof patch.holdingMyGift === 'boolean') {
+      next.holdingMyGift = patch.holdingMyGift;
+      next.holdingMyGiftSince = patch.holdingMyGift ? next.holdingMyGiftSince || todayKey : null;
+    }
+    if (patch.blueHaloToday === true) {
+      const wasHalo = hasBlueHaloToday(next, todayKey);
+      next.lastInteractionDate = todayKey;
+      if (!wasHalo) next = advanceFriendshipPoints(next, 1);
+    } else if (patch.blueHaloToday === false && next.lastInteractionDate === todayKey) {
+      next.lastInteractionDate = null;
+    }
+    if (patch.sentToday === true) {
+      next.lastSentDate = todayKey;
+    } else if (patch.sentToday === false && next.lastSentDate === todayKey) {
+      next.lastSentDate = null;
+    }
+    if (typeof patch.lucky === 'boolean') {
+      next.lucky = patch.lucky;
+    }
+    if (typeof patch.protected === 'boolean') {
+      next.protected = patch.protected;
+      if (patch.protected && !(next.protectTags || []).length) {
+        next.protectTags = ['manual'];
+      } else if (!patch.protected) {
+        next.protectTags = [];
+      }
+    }
+    if (patch.addProtectTag) {
+      const tags = new Set(next.protectTags || []);
+      tags.add(patch.addProtectTag);
+      next.protectTags = [...tags];
+      next.protected = true;
+    }
+    if (patch.removeProtectTag) {
+      next.protectTags = (next.protectTags || []).filter((t) => t !== patch.removeProtectTag);
+      next.protected = next.protectTags.length > 0;
+    }
+
+    return next;
+  });
+
+  return { friends: nextFriends, updatedCount };
+}
+
 export function exportFriendsCsv(friends = [], todayKey = getLocalDateKey()) {
   const headers = [
     'name',
+    'userId',
+    'nianticId',
+    'displayName',
+    'gamesList',
     'tier',
     'daysToNext',
     'role',
     'hasGiftForMe',
     'holdingMyGift',
+    'sentToday',
     'blueHaloToday',
     'lastInteractionDate',
     'lucky',
@@ -977,11 +1091,16 @@ export function exportFriendsCsv(friends = [], todayKey = getLocalDateKey()) {
       : null;
     return [
       f.name,
+      f.userId || '',
+      f.nianticId || '',
+      f.displayName || '',
+      f.gamesList || '',
       f.tier,
       f.daysToNext ?? '',
       f.role,
       f.hasGiftForMe ? 'true' : 'false',
       f.holdingMyGift ? 'true' : 'false',
+      sentToday(f, todayKey) ? 'true' : 'false',
       hasBlueHaloToday(f, todayKey) ? 'true' : 'false',
       f.lastInteractionDate || '',
       f.lucky ? 'true' : 'false',

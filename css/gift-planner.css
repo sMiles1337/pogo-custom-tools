@@ -104,8 +104,14 @@
 
 .gp-counter-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: 1fr;
   gap: 10px;
+}
+
+@media (min-width: 520px) {
+  .gp-counter-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
 }
 
 .gp-counter-box {
@@ -603,4 +609,67 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* Bulk Edit Mode */
+.gp-bulk-bar {
+  background: var(--surface-strong);
+  border: 1px solid #f59e0b;
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gp-bulk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gp-bulk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.gp-row.is-selected {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.gp-row-check-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gp-row-check {
+  width: 18px;
+  height: 18px;
+  accent-color: #f59e0b;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gp-alt-name {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.gp-chip.sent-today {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(14, 165, 233, 0.55);
+  color: #7dd3fc;
+}
+
+[data-theme="purified"] .gp-chip.sent-today {
+  color: #0369a1;
 }

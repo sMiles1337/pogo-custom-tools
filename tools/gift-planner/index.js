@@ -1,8 +1,10 @@
 // Friend & Gift Planner — 4-Tab Interactive Tool UI
+// Includes CSV Export, Full Manual Add/Edit, Bulk Edit, Seed Reload & Blue-Halo Daily Rollover
 import {
   FRIENDSHIP_TIERS,
   FRIENDS_LIST_CAP,
   PROTECT_TAG_OPTIONS,
+  applyBulkEdit,
   applyInteraction,
   buildSessionQueues,
   cloneDefaultThresholds,
@@ -18,16 +20,17 @@ import {
   getTierMeta,
   hasBlueHaloToday,
   mergeImportedFriends,
-  openedToday,
   parseImportText,
   sentToday,
 } from './giftLogic.js';
 import {
+  buildSeededGiftState,
   createUndoStack,
   loadGiftState,
   readShadowTrackerLevel,
   saveGiftState,
 } from './giftState.js';
+import { SEED_FRIENDS } from './seedData.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -40,11 +43,26 @@ function escapeHtml(str) {
 function renderHearts(tier) {
   const t = Math.max(0, Math.min(5, Number(tier) || 0));
   if (t === 5) return `<span style="color:#c084fc;" title="Forever Friend">♾️</span>`;
-  if (t === 0) return `<span style="color:var(--text-muted);" title="New Friend">○○○○</span>`;
+  if (t === 0) return `<span style="color:var(--text-muted);" title="Tier unset">○○○○</span>`;
   const filled = '♥'.repeat(t);
   const empty = '♡'.repeat(4 - t);
   const color = getTierMeta(t).color;
   return `<span style="color:${color};" title="${getTierMeta(t).name}">${filled}</span><span style="opacity:0.35;">${empty}</span>`;
+}
+
+function getAltLabel(friend) {
+  const parts = [];
+  if (friend.displayName && friend.displayName.toLowerCase() !== friend.name.toLowerCase()) {
+    parts.push(friend.displayName);
+  }
+  if (
+    friend.nianticId &&
+    friend.nianticId.toLowerCase() !== friend.name.toLowerCase() &&
+    friend.nianticId.toLowerCase() !== (friend.displayName || '').toLowerCase()
+  ) {
+    parts.push(`ID: ${friend.nianticId}`);
+  }
+  return parts.join(' · ');
 }
 
 function downloadTextFile(filename, content, mime = 'text/csv;charset=utf-8;') {
@@ -73,6 +91,11 @@ export function mount(container) {
   let rosterLimit = 50;
   let auditBucket = 'needsCheck'; // 'needsCheck' | 'watchList' | 'safeTrim'
   let detailFriendId = null;
+  let addModalOpen = false;
+
+  // Bulk edit ephemeral state
+  let bulkMode = false;
+  let selectedIds = new Set();
 
   // Import UI ephemeral state
   let importText = '';
@@ -80,7 +103,6 @@ export function mount(container) {
   let importDefaultRole = 'both';
   let importDuplicateMode = 'merge';
 
-  // Apply Shadow Level sync if enabled and available
   function syncShadowLevelIfEnabled() {
     if (!state.settings.syncShadowLevel) return null;
     const sl = readShadowTrackerLevel();
@@ -128,6 +150,7 @@ export function mount(container) {
     }
     if (action === 'send' || action === 'open_and_send') {
       state.session.giftsOnHand = Math.max(0, (state.session.giftsOnHand || 0) - 1);
+      state.session.sendsUsedToday = (state.session.sendsUsedToday || 0) + 1;
     }
 
     const labelMap = {
@@ -200,16 +223,18 @@ export function mount(container) {
     const daysQuiet = getDaysQuiet(friend, todayKey);
     const holdDays = getGiftHoldDays(friend, todayKey);
     const halo = hasBlueHaloToday(friend, todayKey);
+    const sent = sentToday(friend, todayKey);
 
     const chips = [];
     chips.push(`<span class="gp-chip">${tierMeta.short}${friend.daysToNext !== null ? ` · ${friend.daysToNext}d left` : ''}</span>`);
     if (halo) chips.push(`<span class="gp-chip halo">🔵 Halo</span>`);
+    if (sent) chips.push(`<span class="gp-chip sent-today">✉️ Sent Today</span>`);
     if (friend.hasGiftForMe) chips.push(`<span class="gp-chip gift">🎁 Waiting</span>`);
     if (friend.holdingMyGift) chips.push(`<span class="gp-chip hold">⏳ Holding${holdDays > 0 ? ` ${holdDays}d` : ''}</span>`);
     if (friend.role === 'raid') chips.push(`<span class="gp-chip raid">⚔️ Raid-Only</span>`);
     if (friend.lucky) chips.push(`<span class="gp-chip lucky">✨ Lucky</span>`);
     if (friend.tier === 5 && friend.remoteTradeReady) chips.push(`<span class="gp-chip protect">🌐 Remote Trade</span>`);
-    if (friend.protected) chips.push(`<span class="gp-chip protect">🛡️ Protected</span>`);
+    if (friend.protected) chips.push(`<span class="gp-chip protect">${(friend.protectTags || []).includes('irl') ? '🏠 IRL' : '🛡️ Protected'}</span>`);
     if (daysQuiet > 0 && !halo) chips.push(`<span class="gp-chip">${daysQuiet}d quiet</span>`);
     if (extraChips) chips.push(extraChips);
 
@@ -220,11 +245,13 @@ export function mount(container) {
   function renderSessionTab() {
     const caps = getEffectiveCaps(state.settings);
     const opensRemaining = Math.max(0, caps.dailyOpenCap - (state.session.opensUsedToday || 0));
+    const sendsRemaining = Math.max(0, caps.dailySendCap - (state.session.sendsUsedToday || 0));
     const queues = buildSessionQueues({
       friends: state.friends,
       todayKey,
       opensRemaining,
       giftsOnHand: state.session.giftsOnHand,
+      sendsRemaining,
       strategyMode: state.settings.strategyMode,
       skippedOpenIds: state.session.skippedOpenIds,
       skippedSendIds: state.session.skippedSendIds,
@@ -233,7 +260,11 @@ export function mount(container) {
 
     const quickMatches = quickHaloQuery.trim()
       ? state.friends
-          .filter((f) => f.name.toLowerCase().includes(quickHaloQuery.trim().toLowerCase()))
+          .filter(
+            (f) =>
+              f.name.toLowerCase().includes(quickHaloQuery.trim().toLowerCase()) ||
+              (f.displayName || '').toLowerCase().includes(quickHaloQuery.trim().toLowerCase())
+          )
           .slice(0, 6)
       : [];
 
@@ -247,12 +278,14 @@ export function mount(container) {
       ? queues.openQueue
           .map(({ friend, canAlsoSend }) => {
             const halo = hasBlueHaloToday(friend, todayKey);
+            const alt = getAltLabel(friend);
             return `
             <div class="gp-row ${halo ? 'has-halo' : ''}">
               <div class="gp-row-top">
                 <button class="gp-name-btn" type="button" data-open-detail="${friend.id}">
                   ${halo ? '<span class="gp-halo-dot"></span>' : ''}
                   <span>${escapeHtml(friend.name)}</span>
+                  ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
                 </button>
                 <span class="gp-hearts">${renderHearts(friend.tier)}</span>
               </div>
@@ -260,7 +293,7 @@ export function mount(container) {
               <div class="gp-row-actions">
                 <button class="gp-act-btn primary" type="button" data-action="open" data-fid="${friend.id}">🎁 Open</button>
                 ${
-                  canAlsoSend && state.session.giftsOnHand > 0
+                  canAlsoSend && queues.effectiveSendLimit > 0
                     ? `<button class="gp-act-btn halo" type="button" data-action="open_and_send" data-fid="${friend.id}">🎁+📤 Open &amp; Send</button>`
                     : ''
                 }
@@ -272,7 +305,7 @@ export function mount(container) {
           .join('')
       : `<div class="gp-empty-state">${
           state.friends.length === 0
-            ? 'No friends added yet. Head to <b>Caps &amp; Import</b> to paste your list or CSV!'
+            ? 'No friends added yet. Add manually in <b>Roster</b> or load data in <b>Caps &amp; Import</b>!'
             : opensRemaining === 0
               ? 'Daily Open cap reached! Reset or raise cap in <b>Caps &amp; Import</b>.'
               : 'No eligible friends left to open today.'
@@ -282,12 +315,14 @@ export function mount(container) {
       ? queues.sendQueue
           .map(({ friend, isReturnGift, hasBlueHalo }) => {
             const extra = isReturnGift ? `<span class="gp-chip return">↩ Return Gift</span>` : '';
+            const alt = getAltLabel(friend);
             return `
             <div class="gp-row ${isReturnGift ? 'is-return' : hasBlueHalo ? 'has-halo' : ''}">
               <div class="gp-row-top">
                 <button class="gp-name-btn" type="button" data-open-detail="${friend.id}">
                   ${hasBlueHalo ? '<span class="gp-halo-dot"></span>' : ''}
                   <span>${escapeHtml(friend.name)}</span>
+                  ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
                 </button>
                 <span class="gp-hearts">${renderHearts(friend.tier)}</span>
               </div>
@@ -309,9 +344,11 @@ export function mount(container) {
       : `<div class="gp-empty-state">${
           state.friends.length === 0
             ? 'Add or import friends first to generate your Send queue.'
-            : state.session.giftsOnHand <= 0
-              ? 'Gifts on Hand is 0. Gather gifts and enter your count above!'
-              : 'All giftable friends are either holding a gift or already sent today.'
+            : sendsRemaining <= 0
+              ? 'Daily Send cap reached for today (resets tomorrow). Adjust <b>Sends Left Today</b> above if you still have sends.'
+              : state.session.giftsOnHand <= 0
+                ? 'No gifts currently in bag. Gather gifts and update <b>Gifts on Hand</b> above!'
+                : 'All giftable friends are either holding a gift or already sent today.'
         }</div>`;
 
     return `
@@ -320,12 +357,24 @@ export function mount(container) {
           <div class="gp-counter-box">
             <div class="gp-counter-head">
               <span class="gp-stat-label">Gifts on Hand</span>
-              <span class="muted-note">Max ${caps.maxHold}</span>
+              <span class="muted-note">Bag Max ${caps.maxHold}</span>
             </div>
             <div class="gp-counter-row">
               <button class="gp-step-btn" type="button" data-step-gifts="-5">−</button>
               <input class="gp-num-input" id="gp-input-gifts" type="number" min="0" max="200" value="${state.session.giftsOnHand}">
               <button class="gp-step-btn" type="button" data-step-gifts="5">+</button>
+            </div>
+          </div>
+
+          <div class="gp-counter-box">
+            <div class="gp-counter-head">
+              <span class="gp-stat-label">Sends Left Today</span>
+              <span class="muted-note">Cap ${caps.dailySendCap}</span>
+            </div>
+            <div class="gp-counter-row">
+              <button class="gp-step-btn" type="button" data-step-sends="-5">−</button>
+              <input class="gp-num-input" id="gp-input-sends-left" type="number" min="0" max="300" value="${sendsRemaining}">
+              <button class="gp-step-btn" type="button" data-step-sends="5">+</button>
             </div>
           </div>
 
@@ -408,8 +457,14 @@ export function mount(container) {
             <span class="badge badge-reached">${queues.sendQueue.length} / ${queues.sendTotalEligible} giftable</span>
           </div>
           <p class="muted-note">
-            Blue-haloed friends stay eligible. ${
-              queues.returnGiftCount > 0 ? `<b>${queues.returnGiftCount}</b> Return Gift(s) pinned to top.` : 'Today’s opens auto-pin as Return Gifts.'
+            Can send up to <b>${queues.effectiveSendLimit}</b> now (${
+              queues.sendLimitedBy === 'dailyCap'
+                ? 'capped by Sends Left Today'
+                : queues.sendLimitedBy === 'giftsOnHand'
+                  ? 'capped by Gifts on Hand'
+                  : 'bag & daily send cap matched'
+            }). Blue-haloed friends stay eligible unless sent today. ${
+              queues.returnGiftCount > 0 ? `<b>${queues.returnGiftCount}</b> Return Gift(s) pinned.` : ''
             }
           </p>
           <div class="gp-list">${sendHtml}</div>
@@ -424,16 +479,19 @@ export function mount(container) {
     const q = rosterQuery.trim().toLowerCase();
 
     const filtered = state.friends.filter((f) => {
-      if (q && !f.name.toLowerCase().includes(q) && !(f.notes || '').toLowerCase().includes(q)) {
-        return false;
+      if (q) {
+        const hay = `${f.name} ${f.displayName || ''} ${f.nianticId || ''} ${f.notes || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       switch (rosterFilter) {
-        case 'tier0-1': return f.tier <= 1;
+        case 'tier0': return f.tier === 0;
+        case 'tier1': return f.tier === 1;
         case 'tier2': return f.tier === 2;
         case 'tier3': return f.tier === 3;
         case 'tier4': return f.tier === 4;
         case 'tier5': return f.tier === 5;
         case 'halo': return hasBlueHaloToday(f, todayKey);
+        case 'sentToday': return sentToday(f, todayKey);
         case 'waiting': return f.hasGiftForMe;
         case 'holding': return f.holdingMyGift;
         case 'raid': return f.role === 'raid';
@@ -459,18 +517,65 @@ export function mount(container) {
     return filtered;
   }
 
+  function renderBulkBar(filtered, visible) {
+    if (!bulkMode) return '';
+    return `
+      <div class="gp-bulk-bar">
+        <div class="gp-bulk-head">
+          <span class="section-heading" style="font-size:0.9rem;">☑️ Bulk Edit — ${selectedIds.size} selected</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="gp-act-btn" type="button" id="gp-bulk-sel-visible">Select Visible (${visible.length})</button>
+            <button class="gp-act-btn" type="button" id="gp-bulk-sel-filtered">Select All Filtered (${filtered.length})</button>
+            <button class="gp-act-btn" type="button" id="gp-bulk-clear">Clear</button>
+          </div>
+        </div>
+        <div class="gp-bulk-controls">
+          <select class="goal-select" id="gp-bulk-tier">
+            <option value="">Set Tier...</option>
+            ${FRIENDSHIP_TIERS.map((ft) => `<option value="${ft.tier}">${ft.name} (${ft.tier})</option>`).join('')}
+          </select>
+          <select class="goal-select" id="gp-bulk-role">
+            <option value="">Set Role...</option>
+            <option value="both">Gift &amp; Raid</option>
+            <option value="gift">Gift Only</option>
+            <option value="raid">Raid-Only</option>
+          </select>
+          <button class="gp-act-btn primary" type="button" id="gp-bulk-apply-selects" ${selectedIds.size === 0 ? 'disabled' : ''}>Apply Tier/Role</button>
+        </div>
+        <div class="gp-bulk-controls">
+          <button class="gp-act-btn halo" type="button" data-bulk-patch="haloOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🔵 Halo ON</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="haloOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Halo OFF</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="sentOn" ${selectedIds.size === 0 ? 'disabled' : ''}>✉️ Sent Today</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="sentOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Sent</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="holdOn" ${selectedIds.size === 0 ? 'disabled' : ''}>⏳ Holding ON</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="holdOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Holding</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="giftOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🎁 Waiting ON</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="giftOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Waiting</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="luckyOn" ${selectedIds.size === 0 ? 'disabled' : ''}>✨ Lucky ON</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="luckyOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Lucky OFF</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="irlOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🏠 IRL Lock</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="protectOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🛡️ Protect</button>
+          <button class="gp-act-btn" type="button" data-bulk-patch="protectOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Unlock</button>
+          <button class="gp-act-btn danger" type="button" id="gp-bulk-delete" ${selectedIds.size === 0 ? 'disabled' : ''}>🗑️ Delete</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderRosterTab(audit) {
     const filtered = getFilteredRoster(audit);
     const visible = filtered.slice(0, rosterLimit);
 
     const filterChips = [
       { id: 'all', label: 'All' },
-      { id: 'tier0-1', label: 'New/Good' },
+      { id: 'tier0', label: 'Unset/New' },
+      { id: 'tier1', label: 'Good' },
       { id: 'tier2', label: 'Great' },
       { id: 'tier3', label: 'Ultra' },
       { id: 'tier4', label: 'Best' },
       { id: 'tier5', label: 'Forever' },
       { id: 'halo', label: '🔵 Halo' },
+      { id: 'sentToday', label: '✉️ Sent Today' },
       { id: 'waiting', label: '🎁 Waiting' },
       { id: 'holding', label: '⏳ Holding' },
       { id: 'raid', label: '⚔️ Raid-Only' },
@@ -481,16 +586,27 @@ export function mount(container) {
 
     return `
       <section class="glass-card gp-filter-bar">
-        <div class="gp-inline-add">
-          <input class="gp-text-input" id="gp-add-name" type="text" placeholder="Quick-add trainer name...">
-          <select class="goal-select" id="gp-add-tier">
-            ${FRIENDSHIP_TIERS.map((t) => `<option value="${t.tier}">${t.short}</option>`).join('')}
-          </select>
-          <button class="btn btn-primary" id="gp-btn-quick-add" type="button">+ Add</button>
+        <div class="gp-toolbar-row">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-primary" id="gp-btn-open-add-modal" type="button">➕ Add Friend</button>
+            <button class="btn ${bulkMode ? 'btn-add' : ''}" id="gp-btn-toggle-bulk" type="button">
+              ${bulkMode ? '✕ Exit Bulk Edit' : '☑️ Bulk Edit'}
+            </button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${
+              undoStack.size > 0
+                ? `<button class="btn" id="gp-btn-undo" type="button">↩ Undo (${undoStack.size})</button>`
+                : ''
+            }
+            <button class="btn" id="gp-btn-roster-export" type="button">📥 Export CSV</button>
+          </div>
         </div>
 
+        ${renderBulkBar(filtered, visible)}
+
         <div class="gp-filter-row">
-          <input class="gp-text-input" id="gp-roster-search" type="search" placeholder="Search name or notes..." value="${escapeHtml(rosterQuery)}">
+          <input class="gp-text-input" id="gp-roster-search" type="search" placeholder="Search codename, display name, Niantic ID, or notes..." value="${escapeHtml(rosterQuery)}">
           <select class="goal-select" id="gp-roster-sort">
             <option value="name" ${rosterSort === 'name' ? 'selected' : ''}>Sort: Name (A–Z)</option>
             <option value="tierDesc" ${rosterSort === 'tierDesc' ? 'selected' : ''}>Sort: Highest Tier</option>
@@ -513,7 +629,7 @@ export function mount(container) {
       <section class="glass-card gp-queue-card">
         <div class="gp-queue-header">
           <h3 class="section-heading">Showing ${visible.length} of ${filtered.length} friend(s)</h3>
-          <span class="muted-note">Tap a name for stats, locks &amp; notes</span>
+          <span class="muted-note">Tap a name to edit all fields</span>
         </div>
 
         <div class="gp-list">
@@ -522,13 +638,23 @@ export function mount(container) {
               ? visible
                   .map((f) => {
                     const halo = hasBlueHaloToday(f, todayKey);
+                    const alt = getAltLabel(f);
+                    const checked = selectedIds.has(f.id);
                     return `
-                    <div class="gp-row ${halo ? 'has-halo' : ''}">
+                    <div class="gp-row ${halo ? 'has-halo' : ''} ${bulkMode && checked ? 'is-selected' : ''}">
                       <div class="gp-row-top">
-                        <button class="gp-name-btn" type="button" data-open-detail="${f.id}">
-                          ${halo ? '<span class="gp-halo-dot"></span>' : ''}
-                          <span>${escapeHtml(f.name)}</span>
-                        </button>
+                        <div class="gp-row-check-wrap">
+                          ${
+                            bulkMode
+                              ? `<input class="gp-row-check" type="checkbox" data-bulk-check="${f.id}" ${checked ? 'checked' : ''}>`
+                              : ''
+                          }
+                          <button class="gp-name-btn" type="button" data-open-detail="${f.id}">
+                            ${halo ? '<span class="gp-halo-dot"></span>' : ''}
+                            <span>${escapeHtml(f.name)}</span>
+                            ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
+                          </button>
+                        </div>
                         <span class="gp-hearts">${renderHearts(f.tier)}</span>
                       </div>
                       <div class="gp-row-meta">${renderFriendMetaChips(f)}</div>
@@ -688,21 +814,25 @@ export function mount(container) {
           </div>
         </div>
 
-        <div class="gp-settings-grid">
+        <div class="gp-settings-grid" style="grid-template-columns: repeat(3, 1fr);">
           <div class="gp-field">
-            <label for="gp-set-custom-hold">Custom Max Hold Override (optional)</label>
+            <label for="gp-set-custom-hold">Custom Max Hold (opt.)</label>
             <input class="gp-num-input" id="gp-set-custom-hold" type="number" min="1" max="200" placeholder="Auto (${caps.baseHold + caps.holdBonus})" value="${state.settings.customHoldCap ?? ''}">
           </div>
           <div class="gp-field">
-            <label for="gp-set-custom-open">Custom Daily Open Override (optional)</label>
+            <label for="gp-set-custom-send">Custom Daily Send (opt.)</label>
+            <input class="gp-num-input" id="gp-set-custom-send" type="number" min="1" max="300" placeholder="Auto (${100 + caps.sendBonus})" value="${state.settings.customSendCap ?? ''}">
+          </div>
+          <div class="gp-field">
+            <label for="gp-set-custom-open">Custom Daily Open (opt.)</label>
             <input class="gp-num-input" id="gp-set-custom-open" type="number" min="1" max="150" placeholder="Auto (${30 + caps.openBonus})" value="${state.settings.customOpenCap ?? ''}">
           </div>
         </div>
 
         <div class="gp-delta-banner">
           Effective Caps: <b>Hold ${caps.maxHold}</b> (Base ${caps.baseHold} + ${caps.holdBonus}) •
-          <b>Open ${caps.dailyOpenCap}/day</b> (Base 30 + ${caps.openBonus}) •
-          <b>Spin/Send Soft Cap ~${caps.dailySendSoftCap}/day</b>
+          <b>Send ${caps.dailySendCap}/day</b> •
+          <b>Open ${caps.dailyOpenCap}/day</b> (Base 30 + ${caps.openBonus})
         </div>
       </section>
 
@@ -746,12 +876,19 @@ export function mount(container) {
 
       <section class="glass-card gp-queue-card">
         <div class="gp-queue-header">
-          <h3 class="section-heading">📥 Bulk Import &amp; Export (CSV / Text Paste)</h3>
-          <button class="btn" id="gp-btn-template" type="button">📄 CSV Template</button>
+          <h3 class="section-heading">📥 Export, Seed &amp; Import</h3>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn" id="gp-btn-export-csv" type="button">📥 Export Roster CSV</button>
+            <button class="btn" id="gp-btn-template" type="button">📄 CSV Template</button>
+          </div>
         </div>
         <p class="muted-note">
-          Upload a CSV or paste either headered CSV (with optional <code>holdingMyGift</code>, <code>hasGiftForMe</code>, <code>blueHaloToday</code>, stats) or a plain list of trainer names separated by newlines/commas.
+          Export your full friends list anytime as CSV (includes <code>userId</code>, <code>nianticId</code>, <code>displayName</code>, <code>gamesList</code>, gift status, blue halo, and stats). You can also reload your initial 12/22 seed dataset below.
         </p>
+
+        <div class="gp-toolbar-row">
+          <button class="btn btn-sub" id="gp-btn-reload-seed" type="button">🌱 Reset to Initial Seed (${SEED_FRIENDS.length} Friends)</button>
+        </div>
 
         <div class="gp-settings-grid" style="grid-template-columns: repeat(3, 1fr);">
           <div class="gp-field">
@@ -777,13 +914,12 @@ export function mount(container) {
           </div>
         </div>
 
-        <textarea class="gp-textarea" id="gp-import-text" placeholder="Paste CSV rows OR plain trainer names (one per line or comma-separated)...">${escapeHtml(importText)}</textarea>
+        <textarea class="gp-textarea" id="gp-import-text" placeholder="Optional: paste CSV rows OR plain trainer names...">${escapeHtml(importText)}</textarea>
 
         <div class="gp-toolbar-row">
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn" id="gp-btn-upload-csv" type="button">📂 Load CSV/TXT File</button>
             <input type="file" id="gp-file-csv" accept=".csv,.tsv,.txt" style="display:none;">
-            <button class="btn" id="gp-btn-export-csv" type="button">📥 Export Roster CSV</button>
           </div>
           <button class="btn btn-primary" id="gp-btn-run-import" type="button" ${preview.records.length === 0 ? 'disabled' : ''}>
             Import ${preview.records.length} Friend(s)
@@ -803,12 +939,84 @@ export function mount(container) {
     `;
   }
 
-  // --- FRIEND DETAIL MODAL ---
+  // --- ADD FRIEND MODAL ---
+  function renderAddModal() {
+    if (!addModalOpen) return '';
+    return `
+      <div class="modal-overlay active" id="gp-add-modal" role="dialog" aria-modal="true">
+        <div class="modal-box gp-modal-wide">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <h3 class="section-heading" style="font-size:1.15rem;">➕ Add New Friend</h3>
+            <button class="icon-btn" id="gp-btn-close-add" type="button" aria-label="Close">✕</button>
+          </div>
+
+          <div class="gp-settings-grid">
+            <div class="gp-field">
+              <label>PGO Codename / Username *</label>
+              <input class="gp-text-input" id="gp-new-name" type="text" placeholder="e.g. TrainerName123">
+            </div>
+            <div class="gp-field">
+              <label>Display Name (optional)</label>
+              <input class="gp-text-input" id="gp-new-display" type="text" placeholder="Scopely / Display Name">
+            </div>
+            <div class="gp-field">
+              <label>Niantic ID (optional)</label>
+              <input class="gp-text-input" id="gp-new-niantic" type="text" placeholder="Optional">
+            </div>
+            <div class="gp-field">
+              <label>Games List (optional)</label>
+              <input class="gp-text-input" id="gp-new-games" type="text" placeholder="PGO" value="PGO">
+            </div>
+            <div class="gp-field">
+              <label>Friendship Tier</label>
+              <select class="goal-select" id="gp-new-tier">
+                ${FRIENDSHIP_TIERS.map((ft) => `<option value="${ft.tier}">${ft.name} (${ft.tier})</option>`).join('')}
+              </select>
+            </div>
+            <div class="gp-field">
+              <label>Days/Points to Next Tier</label>
+              <input class="gp-num-input" id="gp-new-days" type="number" min="0" max="180" placeholder="Optional">
+            </div>
+            <div class="gp-field">
+              <label>Role</label>
+              <select class="goal-select" id="gp-new-role">
+                <option value="both">Gift &amp; Raid</option>
+                <option value="gift">Gift Only</option>
+                <option value="raid">Raid-Only</option>
+              </select>
+            </div>
+            <div class="gp-field">
+              <label>Notes</label>
+              <input class="gp-text-input" id="gp-new-notes" type="text" placeholder="Optional notes...">
+            </div>
+          </div>
+
+          <div class="gp-settings-grid">
+            <label class="gp-checkbox-row"><span>🎁 Sent Gift Waiting</span><input type="checkbox" id="gp-new-waiting"></label>
+            <label class="gp-checkbox-row"><span>⏳ Holding My Gift</span><input type="checkbox" id="gp-new-holding"></label>
+            <label class="gp-checkbox-row"><span>🔵 Blue Halo Today</span><input type="checkbox" id="gp-new-halo"></label>
+            <label class="gp-checkbox-row"><span>✉️ Sent Today</span><input type="checkbox" id="gp-new-sent"></label>
+            <label class="gp-checkbox-row"><span>✨ Lucky Friend</span><input type="checkbox" id="gp-new-lucky"></label>
+            <label class="gp-checkbox-row"><span>🏠 IRL / Protected</span><input type="checkbox" id="gp-new-irl"></label>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button class="btn" id="gp-btn-cancel-add" type="button">Cancel</button>
+            <button class="btn btn-primary" id="gp-btn-confirm-add" type="button">Add Friend</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // --- FRIEND DETAIL MODAL (ALL FIELDS EDITABLE) ---
   function renderDetailModal() {
     if (!detailFriendId) return '';
     const friend = state.friends.find((f) => f.id === detailFriendId);
     if (!friend) return '';
 
+    const halo = hasBlueHaloToday(friend, todayKey);
+    const sent = sentToday(friend, todayKey);
     const delta = computeSnapshotDelta(friend.snapshots, state.settings.thresholds.snapshotMinGapDays);
     const latestSnap = (friend.snapshots || []).length
       ? [...friend.snapshots].sort((a, b) => (a.date || '').localeCompare(b.date || '')).slice(-1)[0]
@@ -827,8 +1035,24 @@ export function mount(container) {
 
           <div class="gp-settings-grid">
             <div class="gp-field">
-              <label>Trainer Name</label>
+              <label>PGO Codename / Username</label>
               <input class="gp-text-input" id="gp-det-name" type="text" value="${escapeHtml(friend.name)}">
+            </div>
+            <div class="gp-field">
+              <label>Display Name</label>
+              <input class="gp-text-input" id="gp-det-display" type="text" value="${escapeHtml(friend.displayName || '')}">
+            </div>
+            <div class="gp-field">
+              <label>Niantic ID</label>
+              <input class="gp-text-input" id="gp-det-niantic" type="text" value="${escapeHtml(friend.nianticId || '')}">
+            </div>
+            <div class="gp-field">
+              <label>Games List</label>
+              <input class="gp-text-input" id="gp-det-games" type="text" value="${escapeHtml(friend.gamesList || '')}">
+            </div>
+            <div class="gp-field" style="grid-column: 1 / -1;">
+              <label>User ID</label>
+              <input class="gp-text-input" id="gp-det-userid" type="text" value="${escapeHtml(friend.userId || '')}">
             </div>
             <div class="gp-field">
               <label>Role</label>
@@ -844,7 +1068,7 @@ export function mount(container) {
                 ${FRIENDSHIP_TIERS.map((ft) => `<option value="${ft.tier}" ${friend.tier === ft.tier ? 'selected' : ''}>${ft.name} (${ft.tier})</option>`).join('')}
               </select>
             </div>
-            <div class="gp-field">
+            <div class="gp-field" style="grid-column: 1 / -1;">
               <label>Days/Points to Next Tier (optional)</label>
               <input class="gp-num-input" id="gp-det-days" type="number" min="0" max="180" placeholder="Optional" value="${friend.daysToNext ?? ''}">
             </div>
@@ -855,11 +1079,12 @@ export function mount(container) {
             <div class="gp-row-actions">
               <button class="gp-act-btn ${friend.hasGiftForMe ? 'primary' : ''}" type="button" data-det-toggle="hasGiftForMe">🎁 Gift Waiting</button>
               <button class="gp-act-btn ${friend.holdingMyGift ? 'danger' : ''}" type="button" data-det-toggle="holdingMyGift">⏳ Holding My Gift</button>
+              <button class="gp-act-btn ${sent ? 'halo' : ''}" type="button" data-det-toggle="sentToday">✉️ Sent Today</button>
+              <button class="gp-act-btn ${halo ? 'halo' : ''}" type="button" data-det-toggle="blueHaloToday">🔵 Blue Halo</button>
               <button class="gp-act-btn ${friend.lucky ? 'primary' : ''}" type="button" data-det-toggle="lucky">✨ Lucky</button>
               ${friend.tier === 5 ? `<button class="gp-act-btn ${friend.remoteTradeReady ? 'primary' : ''}" type="button" data-det-toggle="remoteTradeReady">🌐 Remote Trade</button>` : ''}
             </div>
             <div class="gp-row-actions">
-              <button class="gp-act-btn halo" type="button" data-action="blue_halo" data-fid="${friend.id}">🔵 Blue Halo Today</button>
               <button class="gp-act-btn" type="button" data-action="weekly_7" data-fid="${friend.id}">+7 Weekly Pts</button>
               <button class="gp-act-btn" type="button" data-action="weekly_30" data-fid="${friend.id}">+30 Boosted Pts</button>
             </div>
@@ -958,13 +1183,14 @@ export function mount(container) {
         ${renderTabs()}
         ${tabContent}
       </div>
+      ${renderAddModal()}
       ${renderDetailModal()}
     `;
 
-    bindEvents();
+    bindEvents(audit);
   }
 
-  function bindEvents() {
+  function bindEvents(audit) {
     // Tabs
     container.querySelectorAll('[data-gp-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1014,9 +1240,29 @@ export function mount(container) {
         if (!window.confirm(`Remove ${target.name} from your tracked friends list?`)) return;
         snapshotForUndo();
         state.friends = state.friends.filter((f) => f.id !== fid);
+        selectedIds.delete(fid);
         setToast(`Removed ${target.name}.`);
         persistAndRender();
       });
+    });
+
+    // Export CSV (available in both Roster & Caps tabs)
+    const runExportCsv = () => {
+      downloadTextFile(`pogo_friends_${todayKey}.csv`, exportFriendsCsv(state.friends, todayKey));
+      setToast(`Exported ${state.friends.length} friend(s) to CSV.`);
+      render();
+    };
+    container.querySelector('#gp-btn-roster-export')?.addEventListener('click', runExportCsv);
+    container.querySelector('#gp-btn-export-csv')?.addEventListener('click', runExportCsv);
+
+    // Undo button (available in Session & Roster)
+    container.querySelector('#gp-btn-undo')?.addEventListener('click', () => {
+      const prev = undoStack.pop();
+      if (!prev) return;
+      state.friends = prev.friends;
+      state.session = prev.session;
+      setToast('Undid last action.');
+      persistAndRender();
     });
 
     // --- Session Tab Events ---
@@ -1030,6 +1276,25 @@ export function mount(container) {
     container.querySelectorAll('[data-step-gifts]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.session.giftsOnHand = Math.max(0, (state.session.giftsOnHand || 0) + Number(btn.dataset.stepGifts));
+        persistAndRender();
+      });
+    });
+
+    const sendsLeftInput = container.querySelector('#gp-input-sends-left');
+    if (sendsLeftInput) {
+      sendsLeftInput.addEventListener('change', () => {
+        const caps = getEffectiveCaps(state.settings);
+        const desiredLeft = Math.max(0, Math.floor(Number(sendsLeftInput.value) || 0));
+        state.session.sendsUsedToday = Math.max(0, caps.dailySendCap - desiredLeft);
+        persistAndRender();
+      });
+    }
+    container.querySelectorAll('[data-step-sends]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const caps = getEffectiveCaps(state.settings);
+        const curLeft = Math.max(0, caps.dailySendCap - (state.session.sendsUsedToday || 0));
+        const nextLeft = Math.max(0, curLeft + Number(btn.dataset.stepSends));
+        state.session.sendsUsedToday = Math.max(0, caps.dailySendCap - nextLeft);
         persistAndRender();
       });
     });
@@ -1058,15 +1323,6 @@ export function mount(container) {
         state.settings.strategyMode = btn.dataset.strategy;
         persistAndRender();
       });
-    });
-
-    container.querySelector('#gp-btn-undo')?.addEventListener('click', () => {
-      const prev = undoStack.pop();
-      if (!prev) return;
-      state.friends = prev.friends;
-      state.session = prev.session;
-      setToast('Undid last action.');
-      persistAndRender();
     });
 
     container.querySelector('#gp-btn-clear-skips')?.addEventListener('click', () => {
@@ -1104,18 +1360,96 @@ export function mount(container) {
     }
 
     // --- Roster Tab Events ---
-    container.querySelector('#gp-btn-quick-add')?.addEventListener('click', () => {
-      const nameEl = container.querySelector('#gp-add-name');
-      const tierEl = container.querySelector('#gp-add-tier');
-      const name = (nameEl?.value || '').trim();
-      if (!name) return;
-      if (state.friends.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
-        setToast(`${name} is already in your roster.`);
+    container.querySelector('#gp-btn-open-add-modal')?.addEventListener('click', () => {
+      addModalOpen = true;
+      render();
+    });
+
+    container.querySelector('#gp-btn-toggle-bulk')?.addEventListener('click', () => {
+      bulkMode = !bulkMode;
+      if (!bulkMode) selectedIds.clear();
+      render();
+    });
+
+    container.querySelectorAll('[data-bulk-check]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const fid = chk.dataset.bulkCheck;
+        if (chk.checked) selectedIds.add(fid);
+        else selectedIds.delete(fid);
         render();
-        return;
-      }
-      state.friends.push(createFriend({ name, tier: Number(tierEl?.value || 0) }, todayKey));
-      setToast(`Added ${name}.`);
+      });
+    });
+
+    container.querySelector('#gp-bulk-sel-visible')?.addEventListener('click', () => {
+      const filtered = getFilteredRoster(audit);
+      filtered.slice(0, rosterLimit).forEach((f) => selectedIds.add(f.id));
+      render();
+    });
+    container.querySelector('#gp-bulk-sel-filtered')?.addEventListener('click', () => {
+      const filtered = getFilteredRoster(audit);
+      filtered.forEach((f) => selectedIds.add(f.id));
+      render();
+    });
+    container.querySelector('#gp-bulk-clear')?.addEventListener('click', () => {
+      selectedIds.clear();
+      render();
+    });
+
+    container.querySelector('#gp-bulk-apply-selects')?.addEventListener('click', () => {
+      const tierVal = container.querySelector('#gp-bulk-tier')?.value;
+      const roleVal = container.querySelector('#gp-bulk-role')?.value;
+      if (tierVal === '' && roleVal === '') return;
+      snapshotForUndo();
+      const res = applyBulkEdit(
+        state.friends,
+        [...selectedIds],
+        {
+          tier: tierVal === '' ? undefined : Number(tierVal),
+          role: roleVal || undefined,
+        },
+        todayKey
+      );
+      state.friends = res.friends;
+      setToast(`Updated ${res.updatedCount} friend(s).`);
+      persistAndRender();
+    });
+
+    const BULK_PATCH_MAP = {
+      haloOn: { blueHaloToday: true },
+      haloOff: { blueHaloToday: false },
+      sentOn: { sentToday: true },
+      sentOff: { sentToday: false },
+      holdOn: { holdingMyGift: true },
+      holdOff: { holdingMyGift: false },
+      giftOn: { hasGiftForMe: true },
+      giftOff: { hasGiftForMe: false },
+      luckyOn: { lucky: true },
+      luckyOff: { lucky: false },
+      irlOn: { addProtectTag: 'irl' },
+      protectOn: { protected: true },
+      protectOff: { protected: false },
+    };
+
+    container.querySelectorAll('[data-bulk-patch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const patch = BULK_PATCH_MAP[btn.dataset.bulkPatch];
+        if (!patch || selectedIds.size === 0) return;
+        snapshotForUndo();
+        const res = applyBulkEdit(state.friends, [...selectedIds], patch, todayKey);
+        state.friends = res.friends;
+        setToast(`Applied bulk update to ${res.updatedCount} friend(s).`);
+        persistAndRender();
+      });
+    });
+
+    container.querySelector('#gp-bulk-delete')?.addEventListener('click', () => {
+      if (selectedIds.size === 0) return;
+      if (!window.confirm(`Delete ${selectedIds.size} selected friend(s) from your tracked list?`)) return;
+      snapshotForUndo();
+      const count = selectedIds.size;
+      state.friends = state.friends.filter((f) => !selectedIds.has(f.id));
+      selectedIds.clear();
+      setToast(`Deleted ${count} friend(s).`);
       persistAndRender();
     });
 
@@ -1228,6 +1562,11 @@ export function mount(container) {
       state.settings.customHoldCap = v === '' ? null : Math.max(1, Math.floor(Number(v)));
       persistAndRender();
     });
+    container.querySelector('#gp-set-custom-send')?.addEventListener('change', (e) => {
+      const v = e.target.value.trim();
+      state.settings.customSendCap = v === '' ? null : Math.max(1, Math.floor(Number(v)));
+      persistAndRender();
+    });
     container.querySelector('#gp-set-custom-open')?.addEventListener('change', (e) => {
       const v = e.target.value.trim();
       state.settings.customOpenCap = v === '' ? null : Math.max(1, Math.floor(Number(v)));
@@ -1246,6 +1585,18 @@ export function mount(container) {
     container.querySelector('#gp-btn-reset-thresholds')?.addEventListener('click', () => {
       state.settings.thresholds = cloneDefaultThresholds();
       setToast('Reset trim thresholds to defaults.');
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-btn-reload-seed')?.addEventListener('click', () => {
+      if (!window.confirm(`Replace your current list with the initial ${SEED_FRIENDS.length}-friend seed dataset?`)) return;
+      snapshotForUndo();
+      const seeded = buildSeededGiftState(todayKey);
+      seeded.settings = state.settings;
+      seeded.activeTab = state.activeTab;
+      state = seeded;
+      selectedIds.clear();
+      setToast(`Loaded initial seed (${state.friends.length} friends).`);
       persistAndRender();
     });
 
@@ -1293,12 +1644,6 @@ export function mount(container) {
       render();
     });
 
-    container.querySelector('#gp-btn-export-csv')?.addEventListener('click', () => {
-      downloadTextFile(`pogo_friends_${todayKey}.csv`, exportFriendsCsv(state.friends, todayKey));
-      setToast(`Exported ${state.friends.length} friend(s) to CSV.`);
-      render();
-    });
-
     container.querySelector('#gp-btn-run-import')?.addEventListener('click', () => {
       const parsed = parseImportText(importText, {
         defaultTier: importDefaultTier,
@@ -1316,6 +1661,62 @@ export function mount(container) {
       persistAndRender();
     });
 
+    // --- Add Friend Modal Events ---
+    const addModalEl = container.querySelector('#gp-add-modal');
+    if (addModalEl) {
+      const closeAdd = () => {
+        addModalOpen = false;
+        render();
+      };
+      container.querySelector('#gp-btn-close-add')?.addEventListener('click', closeAdd);
+      container.querySelector('#gp-btn-cancel-add')?.addEventListener('click', closeAdd);
+      addModalEl.addEventListener('click', (e) => {
+        if (e.target === addModalEl) closeAdd();
+      });
+
+      container.querySelector('#gp-btn-confirm-add')?.addEventListener('click', () => {
+        const name = (container.querySelector('#gp-new-name')?.value || '').trim();
+        if (!name) {
+          window.alert('Please enter a PGO codename / username.');
+          return;
+        }
+        if (state.friends.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+          window.alert(`${name} is already in your roster.`);
+          return;
+        }
+
+        const isIrl = Boolean(container.querySelector('#gp-new-irl')?.checked);
+        const halo = Boolean(container.querySelector('#gp-new-halo')?.checked);
+        const sent = Boolean(container.querySelector('#gp-new-sent')?.checked);
+        const friend = createFriend(
+          {
+            name,
+            displayName: (container.querySelector('#gp-new-display')?.value || '').trim(),
+            nianticId: (container.querySelector('#gp-new-niantic')?.value || '').trim(),
+            gamesList: (container.querySelector('#gp-new-games')?.value || '').trim(),
+            tier: Number(container.querySelector('#gp-new-tier')?.value || 0),
+            daysToNext: container.querySelector('#gp-new-days')?.value.trim(),
+            role: container.querySelector('#gp-new-role')?.value || 'both',
+            hasGiftForMe: Boolean(container.querySelector('#gp-new-waiting')?.checked),
+            holdingMyGift: Boolean(container.querySelector('#gp-new-holding')?.checked),
+            lastInteractionDate: halo ? todayKey : null,
+            lastSentDate: sent ? todayKey : null,
+            lucky: Boolean(container.querySelector('#gp-new-lucky')?.checked),
+            protected: isIrl,
+            protectTags: isIrl ? ['irl'] : [],
+            notes: container.querySelector('#gp-new-notes')?.value || '',
+          },
+          todayKey
+        );
+
+        snapshotForUndo();
+        state.friends.unshift(friend);
+        addModalOpen = false;
+        setToast(`Added ${name}.`);
+        persistAndRender();
+      });
+    }
+
     // --- Detail Modal Events ---
     const modalEl = container.querySelector('#gp-detail-modal');
     if (modalEl) {
@@ -1332,7 +1733,16 @@ export function mount(container) {
       container.querySelectorAll('[data-det-toggle]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const field = btn.dataset.detToggle;
+          snapshotForUndo();
           updateFriendById(detailFriendId, (f) => {
+            if (field === 'blueHaloToday') {
+              const isHalo = hasBlueHaloToday(f, todayKey);
+              return { ...f, lastInteractionDate: isHalo ? null : todayKey };
+            }
+            if (field === 'sentToday') {
+              const isSent = sentToday(f, todayKey);
+              return { ...f, lastSentDate: isSent ? null : todayKey };
+            }
             const nextVal = !f[field];
             const patch = { [field]: nextVal };
             if (field === 'holdingMyGift') {
@@ -1347,6 +1757,7 @@ export function mount(container) {
       container.querySelectorAll('[data-det-tag]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const tag = btn.dataset.detTag;
+          snapshotForUndo();
           updateFriendById(detailFriendId, (f) => {
             const cur = f.protectTags || [];
             const nextTags = cur.includes(tag) ? cur.filter((t) => t !== tag) : [...cur, tag];
@@ -1368,6 +1779,7 @@ export function mount(container) {
         const batVal = container.querySelector('#gp-snap-battles')?.value.trim();
         const hasStats = [caughtVal, distVal, batVal].some((v) => v !== '');
 
+        snapshotForUndo();
         updateFriendById(detailFriendId, (f) => {
           const nextHistory = [...(f.checkHistory || [])];
           if (catchStatus !== 'unknown' || loginStatus !== 'unknown') {
@@ -1401,6 +1813,10 @@ export function mount(container) {
 
       container.querySelector('#gp-btn-det-save')?.addEventListener('click', () => {
         const name = (container.querySelector('#gp-det-name')?.value || '').trim();
+        const displayName = (container.querySelector('#gp-det-display')?.value || '').trim();
+        const nianticId = (container.querySelector('#gp-det-niantic')?.value || '').trim();
+        const gamesList = (container.querySelector('#gp-det-games')?.value || '').trim();
+        const userId = (container.querySelector('#gp-det-userid')?.value || '').trim();
         const role = container.querySelector('#gp-det-role')?.value || 'both';
         const tier = Number(container.querySelector('#gp-det-tier')?.value || 0);
         const daysRaw = container.querySelector('#gp-det-days')?.value.trim();
@@ -1409,9 +1825,14 @@ export function mount(container) {
         const catchStatus = container.querySelector('#gp-det-catch-status')?.value || 'unknown';
         const loginStatus = container.querySelector('#gp-det-login-status')?.value || 'unknown';
 
+        snapshotForUndo();
         updateFriendById(detailFriendId, (f) => ({
           ...f,
           name: name || f.name,
+          displayName,
+          nianticId,
+          gamesList,
+          userId,
           role,
           tier,
           remoteTradeReady: tier === 5 ? f.remoteTradeReady : false,
@@ -1431,6 +1852,7 @@ export function mount(container) {
         if (!window.confirm(`Remove ${target.name} from your tracked friends list?`)) return;
         snapshotForUndo();
         state.friends = state.friends.filter((f) => f.id !== detailFriendId);
+        selectedIds.delete(detailFriendId);
         detailFriendId = null;
         setToast(`Removed ${target.name}.`);
         persistAndRender();
@@ -1441,8 +1863,6 @@ export function mount(container) {
   render();
 
   return {
-    unmount() {
-      // No global listeners or intervals to tear down
-    },
+    unmount() {},
   };
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pogo-toolkit-v3';
+const CACHE_NAME = 'pogo-toolkit-v4';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -21,6 +21,7 @@ const ASSETS_TO_CACHE = [
   './tools/catch-calc/index.js',
   './tools/gift-planner/giftLogic.js',
   './tools/gift-planner/giftState.js',
+  './tools/gift-planner/seedData.js',
   './tools/gift-planner/index.js'
 ];
 

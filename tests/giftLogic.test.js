@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addDaysToDateKey,
   advanceFriendshipPoints,
+  applyBulkEdit,
   applyInteraction,
   buildSessionQueues,
   computeSnapshotDelta,
@@ -14,7 +15,9 @@ import {
   hasBlueHaloToday,
   mergeImportedFriends,
   parseImportText,
+  sentToday,
 } from '../tools/gift-planner/giftLogic.js';
+import { SEED_DATE, SEED_FRIENDS } from '../tools/gift-planner/seedData.js';
 
 const TODAY = '2026-12-22';
 const TOMORROW = addDaysToDateKey(TODAY, 1);
@@ -286,7 +289,8 @@ test('CSV import/export round-trip and plain list paste with deduplication', () 
   assert.equal(parsed.records.length, 2);
   assert.equal(parsed.records[0].hasGiftForMe, true);
   assert.equal(parsed.records[0].notes, 'Local, Park');
-  assert.equal(parsed.records[1].holdingMyGift, true);
+  assert.equal(parsed.records[1].holdingMyGift, false);
+  assert.equal(sentToday(parsed.records[1], TODAY), true);
   assert.equal(hasBlueHaloToday(parsed.records[1], TODAY), true);
 
   const exported = exportFriendsCsv(parsed.records, TODAY);
@@ -305,4 +309,116 @@ test('CSV import/export round-trip and plain list paste with deduplication', () 
   assert.equal(merged.added, 2);
   assert.equal(merged.skipped, 1);
   assert.equal(merged.friends.length, 4);
+});
+
+test('applyBulkEdit updates tier, role, halo, sentToday, holding, and IRL lock', () => {
+  const f1 = createFriend({ name: 'One', tier: 0, role: 'both' }, TODAY);
+  const f2 = createFriend({ name: 'Two', tier: 1, role: 'gift', holdingMyGift: true }, TODAY);
+  const f3 = createFriend({ name: 'Three', tier: 4, role: 'both' }, TODAY);
+
+  const r1 = applyBulkEdit([f1, f2, f3], [f1.id, f2.id], {
+    tier: 3,
+    role: 'raid',
+    blueHaloToday: true,
+    sentToday: true,
+    holdingMyGift: false,
+    addProtectTag: 'irl',
+  }, TODAY);
+
+  assert.equal(r1.updatedCount, 2);
+  assert.equal(r1.friends[0].tier, 3);
+  assert.equal(r1.friends[0].role, 'raid');
+  assert.equal(hasBlueHaloToday(r1.friends[0], TODAY), true);
+  assert.equal(sentToday(r1.friends[0], TODAY), true);
+  assert.equal(r1.friends[1].holdingMyGift, false);
+  assert.equal(r1.friends[1].protected, true);
+  assert.deepEqual(r1.friends[1].protectTags, ['irl']);
+  // Unselected friend untouched
+  assert.equal(r1.friends[2].tier, 4);
+  assert.equal(r1.friends[2].protected, false);
+});
+
+test('Seeded 477-friend dataset preserves metadata and auto-clears sent-today cycle tomorrow', () => {
+  assert.equal(SEED_FRIENDS.length, 477);
+  const first = SEED_FRIENDS[0];
+  assert.equal(first.name, '00connection');
+  assert.equal(first.tier, 1);
+  assert.equal(first.daysToNext, 1);
+  assert.equal(first.holdingMyGift, true);
+  assert.equal(first.nianticId, 'Pretend2B');
+  assert.equal(first.displayName, 'Pretend4A');
+
+  // 39isochan has Blue Halo + Holding on 12/22 -> blocked today via sentToday, auto-clearable tomorrow!
+  const iso = SEED_FRIENDS.find((f) => f.name === '39isochan');
+  assert.ok(iso);
+  assert.equal(hasBlueHaloToday(iso, SEED_DATE), true);
+  assert.equal(sentToday(iso, SEED_DATE), true);
+  assert.equal(iso.holdingMyGift, false);
+
+  const todayQueues = buildSessionQueues({
+    friends: [iso],
+    todayKey: SEED_DATE,
+    opensRemaining: 10,
+    giftsOnHand: 10,
+  });
+  assert.equal(todayQueues.sendQueue.length, 0);
+
+  const tomorrowQueues = buildSessionQueues({
+    friends: [iso],
+    todayKey: addDaysToDateKey(SEED_DATE, 1),
+    opensRemaining: 10,
+    giftsOnHand: 10,
+  });
+  assert.equal(tomorrowQueues.sendQueue.length, 1);
+  assert.equal(tomorrowQueues.sendQueue[0].friend.name, '39isochan');
+
+  // CSV export preserves userId/nianticId/displayName/gamesList
+  const csv = exportFriendsCsv([first, iso], SEED_DATE);
+  assert.ok(csv.includes('userId,nianticId,displayName,gamesList'));
+  assert.ok(csv.includes('Pretend2B'));
+});
+
+test('Send queue respects Math.min(giftsOnHand, sendsRemaining) and customSendCap', () => {
+  const custom = getEffectiveCaps({ trainerLevel: 75, goPassActive: true, customSendCap: 50 });
+  assert.equal(custom.dailySendCap, 50);
+
+  const friends = Array.from({ length: 10 }, (_, i) =>
+    createFriend({ name: `Friend${i}`, tier: 2, holdingMyGift: false }, TODAY)
+  );
+
+  // Holding 40 gifts in bag, but 0 sends left today -> 0 recommended, limited by dailyCap
+  const maxedToday = buildSessionQueues({
+    friends,
+    todayKey: TODAY,
+    opensRemaining: 10,
+    giftsOnHand: 40,
+    sendsRemaining: 0,
+  });
+  assert.equal(maxedToday.sendQueue.length, 0);
+  assert.equal(maxedToday.effectiveSendLimit, 0);
+  assert.equal(maxedToday.sendLimitedBy, 'dailyCap');
+
+  // Holding 3 gifts in bag, 25 sends left today -> 3 recommended, limited by giftsOnHand
+  const lowBag = buildSessionQueues({
+    friends,
+    todayKey: TODAY,
+    opensRemaining: 10,
+    giftsOnHand: 3,
+    sendsRemaining: 25,
+  });
+  assert.equal(lowBag.sendQueue.length, 3);
+  assert.equal(lowBag.effectiveSendLimit, 3);
+  assert.equal(lowBag.sendLimitedBy, 'giftsOnHand');
+
+  // Holding 40 gifts in bag, 4 sends left today -> 4 recommended, limited by dailyCap
+  const lowCap = buildSessionQueues({
+    friends,
+    todayKey: TODAY,
+    opensRemaining: 10,
+    giftsOnHand: 40,
+    sendsRemaining: 4,
+  });
+  assert.equal(lowCap.sendQueue.length, 4);
+  assert.equal(lowCap.effectiveSendLimit, 4);
+  assert.equal(lowCap.sendLimitedBy, 'dailyCap');
 });
