@@ -166,6 +166,7 @@ export function createFriend(overrides = {}, todayKey = getLocalDateKey()) {
     displayName: String(overrides.displayName || '').trim(),
     gamesList: String(overrides.gamesList || '').trim(),
     tier,
+    tierConfirmed: typeof overrides.tierConfirmed === 'boolean' ? overrides.tierConfirmed : tier > 0,
     daysToNext: Number.isFinite(daysToNext) ? daysToNext : null,
     role,
     lucky: Boolean(overrides.lucky),
@@ -193,6 +194,7 @@ export function createFriend(overrides = {}, todayKey = getLocalDateKey()) {
     snapshots: Array.isArray(overrides.snapshots) ? overrides.snapshots : [],
     notes: String(overrides.notes || ''),
     addedDate: isValidDateKey(overrides.addedDate) ? overrides.addedDate : todayKey,
+    lastAuditedDate: isValidDateKey(overrides.lastAuditedDate) ? overrides.lastAuditedDate : null,
   };
 }
 
@@ -1074,6 +1076,7 @@ export function applyInlineEdit(friend, field, value, todayKey = getLocalDateKey
     case 'tier': {
       const t = Math.max(0, Math.min(5, Number.isFinite(Number(value)) ? Math.floor(Number(value)) : 0));
       next.tier = t;
+      next.tierConfirmed = true;
       if (t !== 5) next.remoteTradeReady = false;
       break;
     }
@@ -1129,6 +1132,226 @@ export function applyInlineEdit(friend, field, value, todayKey = getLocalDateKey
     default:
       break;
   }
+
+  return next;
+}
+
+// --- DATA AUDIT (MISSING DATA & A-Z VERIFICATION) ---
+
+export function isTierConfirmed(friend) {
+  if (!friend) return false;
+  if (typeof friend.tierConfirmed === 'boolean') return friend.tierConfirmed;
+  return (Number(friend.tier) || 0) > 0;
+}
+
+/**
+ * Evaluate missing data for a friend with Gift & Trim Core First weighting:
+ * - Unconfirmed/unset Friendship Hearts: +40 (core)
+ * - Missing Days Until Next Level: +30 (core)
+ * - Unknown Recently Caught (only if quiet >= 14d or holdingMyGift): +15 (trim)
+ * - Unknown Scopely Last Login (only if quiet >= 14d or holdingMyGift): +15 (trim)
+ * - Optional review hints ((?) or blank displayName): +5 / +3 (non-blocking)
+ */
+export function evaluateMissingData(friend, todayKey = getLocalDateKey()) {
+  const missingFields = [];
+  const missingLabels = [];
+  const hints = [];
+  let score = 0;
+
+  if (!isTierConfirmed(friend)) {
+    score += 40;
+    missingFields.push('tier');
+    missingLabels.push('Friendship Hearts');
+  }
+
+  if (friend.daysToNext === null || friend.daysToNext === undefined || friend.daysToNext === '') {
+    score += 30;
+    missingFields.push('daysToNext');
+    missingLabels.push('Days Left');
+  }
+
+  const daysQuiet = getDaysQuiet(friend, todayKey);
+  const needsActivitySignal = Boolean(friend.holdingMyGift) || daysQuiet >= 14;
+  if (needsActivitySignal) {
+    if (!friend.recentCatchStatus || friend.recentCatchStatus === 'unknown') {
+      score += 15;
+      missingFields.push('recentCatchStatus');
+      missingLabels.push('Recently Caught');
+    }
+    if (!friend.scopelyLoginStatus || friend.scopelyLoginStatus === 'unknown') {
+      score += 15;
+      missingFields.push('scopelyLoginStatus');
+      missingLabels.push('Scopely Last Login');
+    }
+  }
+
+  if ((friend.name || '').includes('(?)') || friend.userId === 'N/A') {
+    score += 5;
+    hints.push('Flagged extraneous/unknown account');
+  }
+  if (!friend.displayName) {
+    score += 3;
+    hints.push('No Display Name recorded');
+  }
+
+  return {
+    score,
+    hasCoreMissing: missingFields.includes('tier') || missingFields.includes('daysToNext'),
+    hasMissing: missingFields.length > 0,
+    missingFields,
+    missingLabels,
+    hints,
+  };
+}
+
+/**
+ * Build Missing Data Audit queue sorted by highest missing-data score first,
+ * tie-broken alphabetically by trainer name.
+ */
+export function buildMissingDataQueue(friends = [], todayKey = getLocalDateKey(), skippedIds = []) {
+  const skipSet = new Set(skippedIds);
+  const scored = friends.map((friend) => ({
+    friend,
+    audit: evaluateMissingData(friend, todayKey),
+  }));
+
+  const allMissing = scored.filter((item) => item.audit.hasMissing);
+  const coreMissingCount = scored.filter((item) => item.audit.hasCoreMissing).length;
+  const unsetHeartsCount = scored.filter((item) => item.audit.missingFields.includes('tier')).length;
+  const missingDaysCount = scored.filter((item) => item.audit.missingFields.includes('daysToNext')).length;
+
+  const queue = allMissing
+    .filter((item) => !skipSet.has(item.friend.id))
+    .sort((a, b) => {
+      if (b.audit.score !== a.audit.score) return b.audit.score - a.audit.score;
+      return a.friend.name.localeCompare(b.friend.name, undefined, { sensitivity: 'base' });
+    });
+
+  return {
+    queue,
+    totalMissing: allMissing.length,
+    coreMissingCount,
+    unsetHeartsCount,
+    missingDaysCount,
+    completeCount: friends.length - allMissing.length,
+  };
+}
+
+/**
+ * Return all friends sorted alphabetically (case-insensitive by PGO codename).
+ */
+export function getAlphabeticalFriends(friends = []) {
+  return [...friends].sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' })
+  );
+}
+
+/**
+ * Resolve saved cursor name to an index in the alphabetically sorted list.
+ * Survives additions, renames, or deletions cleanly.
+ */
+export function findAzIndex(sortedFriends = [], cursorName = '') {
+  if (!sortedFriends.length) return 0;
+  if (!cursorName) return 0;
+  const target = String(cursorName).trim();
+  const exactIdx = sortedFriends.findIndex(
+    (f) => String(f.name || '').localeCompare(target, undefined, { sensitivity: 'base' }) === 0
+  );
+  if (exactIdx >= 0) return exactIdx;
+
+  // Find first friend alphabetically after the deleted/renamed cursor name
+  const nextIdx = sortedFriends.findIndex(
+    (f) => String(f.name || '').localeCompare(target, undefined, { sensitivity: 'base' }) > 0
+  );
+  return nextIdx >= 0 ? nextIdx : 0;
+}
+
+/**
+ * Find index of first friend starting with the requested letter ('A'-'Z' or '#' for non-alpha).
+ */
+export function findAzLetterIndex(sortedFriends = [], letter = 'A') {
+  if (!sortedFriends.length) return 0;
+  if (letter === '#') {
+    const idx = sortedFriends.findIndex((f) => !/^[a-z]/i.test(String(f.name || '')));
+    return idx >= 0 ? idx : 0;
+  }
+  const upper = String(letter || 'A').toUpperCase();
+  const exactIdx = sortedFriends.findIndex((f) => String(f.name || '').toUpperCase().startsWith(upper));
+  if (exactIdx >= 0) return exactIdx;
+
+  const afterIdx = sortedFriends.findIndex((f) => {
+    const first = String(f.name || '').charAt(0).toUpperCase();
+    return /^[A-Z]$/.test(first) && first > upper;
+  });
+  return afterIdx >= 0 ? afterIdx : sortedFriends.length - 1;
+}
+
+/**
+ * Apply all edits from a Data Audit stepper card draft and stamp lastAuditedDate + tierConfirmed.
+ */
+export function applyAuditCardSave(friend, draft = {}, todayKey = getLocalDateKey()) {
+  let next = { ...friend };
+
+  if (draft.tier !== undefined) next = applyInlineEdit(next, 'tier', draft.tier, todayKey);
+  if (draft.daysToNext !== undefined) next = applyInlineEdit(next, 'daysToNext', draft.daysToNext, todayKey);
+  if (draft.hasGiftForMe !== undefined) next = applyInlineEdit(next, 'hasGiftForMe', draft.hasGiftForMe, todayKey);
+  if (draft.holdingMyGift !== undefined) next = applyInlineEdit(next, 'holdingMyGift', draft.holdingMyGift, todayKey);
+  if (draft.sentToday !== undefined) next = applyInlineEdit(next, 'sentToday', draft.sentToday, todayKey);
+  if (draft.blueHaloToday !== undefined) next = applyInlineEdit(next, 'blueHaloToday', draft.blueHaloToday, todayKey);
+  if (draft.irlLock !== undefined) next = applyInlineEdit(next, 'irlLock', draft.irlLock, todayKey);
+  if (draft.lucky !== undefined) next = applyInlineEdit(next, 'lucky', draft.lucky, todayKey);
+  if (draft.raidOnly !== undefined) next = applyInlineEdit(next, 'raidOnly', draft.raidOnly, todayKey);
+
+  if (typeof draft.name === 'string' && draft.name.trim()) {
+    next.name = draft.name.trim();
+  }
+  if (typeof draft.displayName === 'string') {
+    next.displayName = draft.displayName.trim();
+  }
+  if (typeof draft.nianticId === 'string') {
+    next.nianticId = draft.nianticId.trim();
+  }
+  if (typeof draft.notes === 'string') {
+    next.notes = draft.notes;
+  }
+
+  const catchStatus = ['today', 'yesterday', '2plus', 'hidden', 'unknown'].includes(draft.recentCatchStatus)
+    ? draft.recentCatchStatus
+    : next.recentCatchStatus || 'unknown';
+  const loginStatus = ['recent', '2plus', 'unknown'].includes(draft.scopelyLoginStatus)
+    ? draft.scopelyLoginStatus
+    : next.scopelyLoginStatus || 'unknown';
+
+  const statusChanged = catchStatus !== next.recentCatchStatus || loginStatus !== next.scopelyLoginStatus;
+  next.recentCatchStatus = catchStatus;
+  next.scopelyLoginStatus = loginStatus;
+
+  if (statusChanged && (catchStatus !== 'unknown' || loginStatus !== 'unknown')) {
+    next.checkHistory = [
+      ...(next.checkHistory || []),
+      { date: todayKey, recentCatchStatus: catchStatus, scopelyLoginStatus: loginStatus },
+    ];
+  }
+
+  const caughtRaw = draft.snapCaught !== undefined ? String(draft.snapCaught).trim() : '';
+  const distRaw = draft.snapDistance !== undefined ? String(draft.snapDistance).trim() : '';
+  const batRaw = draft.snapBattles !== undefined ? String(draft.snapBattles).trim() : '';
+  if (caughtRaw !== '' || distRaw !== '' || batRaw !== '') {
+    const snap = {
+      date: todayKey,
+      caught: caughtRaw === '' ? null : Number(caughtRaw),
+      distance: distRaw === '' ? null : Number(distRaw),
+      battles: batRaw === '' ? null : Number(batRaw),
+    };
+    const nextSnaps = [...(next.snapshots || [])];
+    const dupIdx = nextSnaps.findIndex((s) => s.date === todayKey);
+    if (dupIdx >= 0) nextSnaps[dupIdx] = snap;
+    else nextSnaps.push(snap);
+    next.snapshots = nextSnaps;
+  }
+
+  next.tierConfirmed = true;
+  next.lastAuditedDate = todayKey;
 
   return next;
 }

@@ -3,14 +3,20 @@ import assert from 'node:assert/strict';
 import {
   addDaysToDateKey,
   advanceFriendshipPoints,
+  applyAuditCardSave,
   applyBulkEdit,
   applyInlineEdit,
   applyInteraction,
+  buildMissingDataQueue,
   buildSessionQueues,
   computeSnapshotDelta,
   createFriend,
+  evaluateMissingData,
   evaluateTrimAudit,
   exportFriendsCsv,
+  findAzIndex,
+  findAzLetterIndex,
+  getAlphabeticalFriends,
   getBaseHoldCap,
   getEffectiveCaps,
   hasBlueHaloToday,
@@ -482,4 +488,108 @@ test('applyInlineEdit updates hearts, daysToNext, gift flags, blue halo, IRL loc
   assert.equal(f.role, 'raid');
   f = applyInlineEdit(f, 'raidOnly', false, TODAY);
   assert.equal(f.role, 'both');
+});
+
+test('evaluateMissingData & buildMissingDataQueue prioritize core Gift/Trim fields and respect tierConfirmed', () => {
+  // 1) Completely unset friend holding gift -> hearts (+40) + days (+30) + catch (+15) + login (+15) = 100
+  const unsetHolding = createFriend({ name: 'Zed', tier: 0, tierConfirmed: false, holdingMyGift: true }, TODAY);
+  // 2) Confirmed 0-heart New Friend with daysToNext=1, active today -> 0 missing fields!
+  const confirmedNew = createFriend(
+    { name: 'Amy', tier: 0, tierConfirmed: true, daysToNext: 1, lastInteractionDate: TODAY, displayName: 'Amy' },
+    TODAY
+  );
+  // 3) Ultra friend with hearts confirmed, missing daysToNext only, active -> +30
+  const missingDaysOnly = createFriend(
+    { name: 'Ben', tier: 3, daysToNext: null, lastInteractionDate: TODAY, displayName: 'Ben' },
+    TODAY
+  );
+  // 4) Complete Best friend with (?) hint only -> optional hint does not block completion
+  const hintOnly = createFriend(
+    { name: 'Mystery (?)', tier: 4, daysToNext: 50, lastInteractionDate: TODAY },
+    TODAY
+  );
+
+  const e1 = evaluateMissingData(unsetHolding, TODAY);
+  assert.equal(e1.hasMissing, true);
+  assert.equal(e1.hasCoreMissing, true);
+  assert.ok(e1.score >= 100);
+  assert.deepEqual(e1.missingFields, ['tier', 'daysToNext', 'recentCatchStatus', 'scopelyLoginStatus']);
+
+  const e2 = evaluateMissingData(confirmedNew, TODAY);
+  assert.equal(e2.hasMissing, false);
+  assert.equal(e2.score, 0);
+
+  const e4 = evaluateMissingData(hintOnly, TODAY);
+  assert.equal(e4.hasMissing, false);
+  assert.ok(e4.hints.length > 0);
+
+  const q = buildMissingDataQueue([confirmedNew, missingDaysOnly, unsetHolding, hintOnly], TODAY, []);
+  assert.equal(q.totalMissing, 2);
+  assert.equal(q.completeCount, 2);
+  assert.deepEqual(
+    q.queue.map((item) => item.friend.name),
+    ['Zed', 'Ben']
+  );
+
+  // Skipping Zed leaves only Ben
+  const qSkipped = buildMissingDataQueue([confirmedNew, missingDaysOnly, unsetHolding, hintOnly], TODAY, [unsetHolding.id]);
+  assert.deepEqual(
+    qSkipped.queue.map((item) => item.friend.name),
+    ['Ben']
+  );
+});
+
+test('Alphabetical audit sorting, resumable cursor recovery, Jump-to-Letter, and applyAuditCardSave', () => {
+  const list = [
+    createFriend({ name: 'charlie', tier: 2 }, TODAY),
+    createFriend({ name: '00alpha', tier: 1 }, TODAY),
+    createFriend({ name: 'Bravo', tier: 3 }, TODAY),
+    createFriend({ name: 'zeta', tier: 4 }, TODAY),
+  ];
+
+  const sorted = getAlphabeticalFriends(list);
+  assert.deepEqual(
+    sorted.map((f) => f.name),
+    ['00alpha', 'Bravo', 'charlie', 'zeta']
+  );
+
+  // Exact resume match
+  assert.equal(findAzIndex(sorted, 'bravo'), 1);
+  // Cursor name deleted -> lands on next alphabetical entry ('charlie')
+  assert.equal(findAzIndex(sorted, 'bravo2'), 2);
+  // Jump to letter '#' -> 00alpha, 'C' -> charlie, 'D' -> next available ('zeta')
+  assert.equal(findAzLetterIndex(sorted, '#'), 0);
+  assert.equal(findAzLetterIndex(sorted, 'C'), 2);
+  assert.equal(findAzLetterIndex(sorted, 'D'), 3);
+
+  // applyAuditCardSave stamps tierConfirmed, lastAuditedDate, renames, and saves snapshot
+  const saved = applyAuditCardSave(
+    sorted[0],
+    {
+      name: '00alphaRenamed',
+      tier: 0,
+      daysToNext: '1',
+      hasGiftForMe: true,
+      irlLock: true,
+      recentCatchStatus: 'today',
+      scopelyLoginStatus: 'recent',
+      snapCaught: '5000',
+      snapDistance: '120.5',
+      snapBattles: '42',
+      notes: 'Verified A-Z',
+    },
+    TODAY
+  );
+
+  assert.equal(saved.name, '00alphaRenamed');
+  assert.equal(saved.tier, 0);
+  assert.equal(saved.tierConfirmed, true);
+  assert.equal(saved.daysToNext, 1);
+  assert.equal(saved.hasGiftForMe, true);
+  assert.equal(saved.protected, true);
+  assert.deepEqual(saved.protectTags, ['irl']);
+  assert.equal(saved.lastAuditedDate, TODAY);
+  assert.equal(saved.snapshots.length, 1);
+  assert.equal(saved.snapshots[0].caught, 5000);
+  assert.equal(saved.checkHistory.length, 1);
 });

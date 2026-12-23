@@ -1,14 +1,14 @@
 // Persisted State, Initial Seed Loading, Shadow Level Sync & Undo Stack for Friend & Gift Planner
 import { LEGACY_SHADOW_KEY } from '../../js/storage.js';
 import { getLevelInfo } from '../shadow-level/levelData.js';
-import { cloneDefaultThresholds, getEffectiveCaps, getLocalDateKey } from './giftLogic.js';
+import { cloneDefaultThresholds, getEffectiveCaps, getLocalDateKey, isValidDateKey } from './giftLogic.js';
 import { SEED_DATE, SEED_FRIENDS, SEED_VERSION } from './seedData.js';
 
 export const GIFT_STORAGE_KEY = 'pogo_gift_planner_data';
 
 export const DEFAULT_GIFT_STATE = {
   seedVersion: SEED_VERSION,
-  activeTab: 'session', // 'session' | 'roster' | 'audit' | 'settings'
+  activeTab: 'session', // 'session' | 'roster' | 'dataAudit' | 'audit' | 'settings'
   settings: {
     trainerLevel: 70,
     syncShadowLevel: true,
@@ -30,6 +30,12 @@ export const DEFAULT_GIFT_STATE = {
     skippedOpenIds: [],
     skippedSendIds: [],
   },
+  dataAudit: {
+    subMode: 'missing', // 'missing' | 'az'
+    azCursorName: '',
+    azReviewedIds: [],
+    missingSkippedIds: [],
+  },
   friends: [],
 };
 
@@ -45,7 +51,11 @@ export function buildSeededGiftState(todayKey = getLocalDateKey()) {
   base.session.giftsOnHand = 40; // User still holds gifts in bag; editable anytime
   // On 2026-12-22 the user already maxed out daily sends; resets to 0 on future dates
   base.session.sendsUsedToday = todayKey === SEED_DATE ? caps.dailySendCap : 0;
-  base.friends = JSON.parse(JSON.stringify(SEED_FRIENDS));
+  base.friends = JSON.parse(JSON.stringify(SEED_FRIENDS)).map((f) => ({
+    ...f,
+    tierConfirmed: (Number(f.tier) || 0) > 0,
+    lastAuditedDate: null,
+  }));
   return base;
 }
 
@@ -112,14 +122,33 @@ export function loadGiftState(todayKey = getLocalDateKey()) {
       skippedSendIds: sameDay && Array.isArray(savedSession.skippedSendIds) ? savedSession.skippedSendIds : [],
     };
 
+    const savedDataAudit = parsed.dataAudit || {};
+    const dataAudit = {
+      subMode: ['missing', 'az'].includes(savedDataAudit.subMode) ? savedDataAudit.subMode : 'missing',
+      azCursorName: typeof savedDataAudit.azCursorName === 'string' ? savedDataAudit.azCursorName : '',
+      azReviewedIds: Array.isArray(savedDataAudit.azReviewedIds) ? savedDataAudit.azReviewedIds : [],
+      missingSkippedIds: sameDay && Array.isArray(savedDataAudit.missingSkippedIds)
+        ? savedDataAudit.missingSkippedIds
+        : [],
+    };
+
+    const friends = Array.isArray(parsed.friends)
+      ? parsed.friends.map((f) => ({
+          ...f,
+          tierConfirmed: typeof f.tierConfirmed === 'boolean' ? f.tierConfirmed : (Number(f.tier) || 0) > 0,
+          lastAuditedDate: isValidDateKey(f.lastAuditedDate) ? f.lastAuditedDate : null,
+        }))
+      : [];
+
     return {
       seedVersion: parsed.seedVersion || SEED_VERSION,
-      activeTab: ['session', 'roster', 'audit', 'settings'].includes(parsed.activeTab)
+      activeTab: ['session', 'roster', 'dataAudit', 'audit', 'settings'].includes(parsed.activeTab)
         ? parsed.activeTab
         : 'session',
       settings,
       session,
-      friends: Array.isArray(parsed.friends) ? parsed.friends : [],
+      dataAudit,
+      friends,
     };
   } catch (err) {
     console.error('Failed to load gift planner state', err);

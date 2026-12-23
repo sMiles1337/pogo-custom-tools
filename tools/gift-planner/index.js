@@ -4,14 +4,20 @@ import {
   FRIENDSHIP_TIERS,
   FRIENDS_LIST_CAP,
   PROTECT_TAG_OPTIONS,
+  applyAuditCardSave,
   applyInlineEdit,
   applyInteraction,
+  buildMissingDataQueue,
   buildSessionQueues,
   cloneDefaultThresholds,
   computeSnapshotDelta,
   createFriend,
+  evaluateMissingData,
   evaluateTrimAudit,
   exportFriendsCsv,
+  findAzIndex,
+  findAzLetterIndex,
+  getAlphabeticalFriends,
   getCsvTemplate,
   getDaysQuiet,
   getEffectiveCaps,
@@ -19,6 +25,7 @@ import {
   getLocalDateKey,
   getTierMeta,
   hasBlueHaloToday,
+  isTierConfirmed,
   mergeImportedFriends,
   parseImportText,
   sentToday,
@@ -92,11 +99,18 @@ export function mount(container) {
   let auditBucket = 'needsCheck'; // 'needsCheck' | 'watchList' | 'safeTrim'
   let detailFriendId = null;
   let addModalOpen = false;
+  let addModalContext = '';
 
   // Inline bulk edit ephemeral state
   let bulkMode = false;
   let bulkPinnedIds = null; // Preserves filtered list order while editing in-place
   let bulkEditedIds = new Set();
+
+  // Data Audit stepper ephemeral state
+  let auditDraft = null;
+  let missingBackStack = [];
+  let missingForcedId = null;
+  let azPassComplete = false;
 
   // Import UI ephemeral state
   let importText = '';
@@ -122,6 +136,7 @@ export function mount(container) {
     undoStack.push({
       friends: state.friends,
       session: state.session,
+      dataAudit: state.dataAudit,
     });
   }
 
@@ -196,9 +211,10 @@ export function mount(container) {
 
   function renderTabs() {
     const tabs = [
-      { id: 'session', icon: '🎁', label: 'Gift Session' },
+      { id: 'session', icon: '🎁', label: 'Session' },
       { id: 'roster', icon: '👥', label: 'Roster' },
-      { id: 'audit', icon: '🧹', label: 'Trim Audit' },
+      { id: 'dataAudit', icon: '📋', label: 'Data Audit' },
+      { id: 'audit', icon: '🧹', label: 'Trim' },
       { id: 'settings', icon: '⚙️', label: 'Caps & Import' },
     ];
     return `
@@ -730,7 +746,411 @@ export function mount(container) {
     `;
   }
 
-  // --- TAB 3: TRIM AUDIT ---
+  // --- TAB 3: DATA AUDIT (MISSING DATA & A-Z LOOKS GOOD) ---
+  function buildAuditDraftForFriend(friend) {
+    return {
+      friendId: friend.id,
+      dirty: false,
+      moreOpen: false,
+      tier: friend.tier,
+      daysToNext: friend.daysToNext === null || friend.daysToNext === undefined ? '' : String(friend.daysToNext),
+      hasGiftForMe: Boolean(friend.hasGiftForMe),
+      holdingMyGift: Boolean(friend.holdingMyGift),
+      sentToday: sentToday(friend, todayKey),
+      blueHaloToday: hasBlueHaloToday(friend, todayKey),
+      irlLock: (friend.protectTags || []).includes('irl'),
+      lucky: Boolean(friend.lucky),
+      raidOnly: friend.role === 'raid',
+      recentCatchStatus: friend.recentCatchStatus || 'unknown',
+      scopelyLoginStatus: friend.scopelyLoginStatus || 'unknown',
+      name: friend.name || '',
+      displayName: friend.displayName || '',
+      nianticId: friend.nianticId || '',
+      notes: friend.notes || '',
+      snapCaught: '',
+      snapDistance: '',
+      snapBattles: '',
+    };
+  }
+
+  function ensureAuditDraft(friend) {
+    if (!friend) {
+      auditDraft = null;
+      return null;
+    }
+    if (!auditDraft || auditDraft.friendId !== friend.id) {
+      auditDraft = buildAuditDraftForFriend(friend);
+    }
+    return auditDraft;
+  }
+
+  function getActiveDataAuditContext() {
+    const subMode = state.dataAudit.subMode || 'missing';
+    const missingData = buildMissingDataQueue(state.friends, todayKey, state.dataAudit.missingSkippedIds || []);
+    const azFriends = getAlphabeticalFriends(state.friends);
+    const azIdx = findAzIndex(azFriends, state.dataAudit.azCursorName || '');
+
+    let activeFriend = null;
+    let activeMissingInfo = null;
+
+    if (subMode === 'missing') {
+      if (missingForcedId) {
+        const forced = state.friends.find((f) => f.id === missingForcedId);
+        if (forced) {
+          activeFriend = forced;
+          activeMissingInfo = evaluateMissingData(forced, todayKey);
+        } else {
+          missingForcedId = null;
+        }
+      }
+      if (!activeFriend && missingData.queue.length > 0) {
+        activeFriend = missingData.queue[0].friend;
+        activeMissingInfo = missingData.queue[0].audit;
+      }
+    } else {
+      if (!azPassComplete && azFriends.length > 0) {
+        activeFriend = azFriends[azIdx] || azFriends[0];
+        activeMissingInfo = evaluateMissingData(activeFriend, todayKey);
+      }
+    }
+
+    return {
+      subMode,
+      missingData,
+      azFriends,
+      azIdx,
+      activeFriend,
+      activeMissingInfo,
+    };
+  }
+
+  function renderDataAuditTab() {
+    const ctx = getActiveDataAuditContext();
+    const { subMode, missingData, azFriends, azIdx, activeFriend, activeMissingInfo } = ctx;
+    const totalFriends = state.friends.length;
+
+    const missingPct = totalFriends > 0 ? Math.round((missingData.completeCount / totalFriends) * 100) : 100;
+    const azReviewedCount = new Set(
+      (state.dataAudit.azReviewedIds || []).filter((id) => state.friends.some((f) => f.id === id))
+    ).size;
+    const azPct = azFriends.length > 0 ? Math.round((azReviewedCount / azFriends.length) * 100) : 100;
+
+    const letters = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')];
+    const currentLetter = activeFriend
+      ? /^[a-z]/i.test(activeFriend.name)
+        ? activeFriend.name.charAt(0).toUpperCase()
+        : '#'
+      : '';
+
+    let cardHtml = '';
+    if (!activeFriend) {
+      if (subMode === 'missing') {
+        const hasSkips = (state.dataAudit.missingSkippedIds || []).length > 0;
+        cardHtml = `
+          <section class="glass-card gp-stepper-card">
+            <div class="gp-empty-state">
+              <div style="font-size:1.5rem; margin-bottom:6px;">🎉</div>
+              <b>${hasSkips ? 'No unskipped missing-data friends left!' : 'All friends have complete core data!'}</b><br>
+              ${
+                hasSkips
+                  ? `You skipped ${state.dataAudit.missingSkippedIds.length} friend(s) today.`
+                  : 'Every friend has confirmed Hearts, Days Left, and any needed activity checks.'
+              }
+              <div style="display:flex; justify-content:center; gap:8px; margin-top:12px; flex-wrap:wrap;">
+                ${hasSkips ? `<button class="btn" id="gp-da-reset-skips" type="button">Reset Skips</button>` : ''}
+                <button class="btn btn-primary" data-da-submode="az" type="button">Switch to A–Z Looks Good →</button>
+              </div>
+            </div>
+          </section>
+        `;
+      } else {
+        cardHtml = `
+          <section class="glass-card gp-stepper-card">
+            <div class="gp-empty-state">
+              <div style="font-size:1.5rem; margin-bottom:6px;">✅</div>
+              <b>${totalFriends === 0 ? 'No friends in roster yet.' : 'A–Z Audit Pass Complete!'}</b><br>
+              ${totalFriends > 0 ? `Reviewed ${azReviewedCount} of ${azFriends.length} friends.` : 'Add or import friends to start auditing.'}
+              ${
+                totalFriends > 0
+                  ? `<div style="margin-top:12px;">
+                      <button class="btn btn-primary" id="gp-da-restart-az" type="button">↺ Start Fresh Pass from A</button>
+                    </div>`
+                  : ''
+              }
+            </div>
+          </section>
+        `;
+      }
+    } else {
+      const draft = ensureAuditDraft(activeFriend);
+      const missingSet = new Set(activeMissingInfo?.missingFields || []);
+      const isMissingMode = subMode === 'missing';
+      const alt = getAltLabel(activeFriend);
+      const latestSnap = (activeFriend.snapshots || []).length
+        ? [...activeFriend.snapshots].sort((a, b) => (a.date || '').localeCompare(b.date || '')).slice(-1)[0]
+        : null;
+
+      const tierButtons = [
+        { tier: 0, label: '0', title: 'New Friend (0 Hearts)' },
+        { tier: 1, label: '1♥', title: 'Good Friend' },
+        { tier: 2, label: '2♥', title: 'Great Friend' },
+        { tier: 3, label: '3♥', title: 'Ultra Friend' },
+        { tier: 4, label: '4♥', title: 'Best Friend' },
+        { tier: 5, label: '♾️', title: 'Forever Friend' },
+      ];
+
+      const tierUnsetHighlight = isMissingMode && missingSet.has('tier') && !draft.dirty;
+      const daysMissingHighlight = isMissingMode && missingSet.has('daysToNext') && draft.daysToNext === '';
+      const catchMissingHighlight =
+        isMissingMode && missingSet.has('recentCatchStatus') && draft.recentCatchStatus === 'unknown';
+      const loginMissingHighlight =
+        isMissingMode && missingSet.has('scopelyLoginStatus') && draft.scopelyLoginStatus === 'unknown';
+
+      const canGoBack = subMode === 'missing' ? missingBackStack.length > 0 : azIdx > 0;
+
+      cardHtml = `
+        <section class="glass-card gp-stepper-card">
+          <div class="gp-stepper-head">
+            <div style="min-width:0;">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="gp-stepper-name">${escapeHtml(activeFriend.name)}</span>
+                <span class="gp-hearts">${renderHearts(draft.tier)}</span>
+              </div>
+              ${alt ? `<div class="muted-note">${escapeHtml(alt)}</div>` : ''}
+              <div class="gp-row-meta" style="margin-top:4px;">
+                <span class="gp-chip">${
+                  subMode === 'az'
+                    ? `#${azIdx + 1} of ${azFriends.length} (A–Z)`
+                    : `${missingData.queue.length} remaining in queue`
+                }</span>
+                <span class="gp-chip">${
+                  activeFriend.lastAuditedDate ? `Audited ${activeFriend.lastAuditedDate}` : 'Never audited'
+                }</span>
+                ${!isTierConfirmed(activeFriend) ? `<span class="gp-chip return">Hearts unset</span>` : ''}
+              </div>
+            </div>
+
+            ${
+              subMode === 'az'
+                ? `<button class="btn btn-add" id="gp-da-missed-friend" type="button">➕ Missed Friend</button>`
+                : ''
+            }
+          </div>
+
+          ${
+            isMissingMode && activeMissingInfo?.missingLabels.length
+              ? `<div class="gp-missing-banner">
+                  <span>⚠️ Missing:</span>
+                  <span>${escapeHtml(activeMissingInfo.missingLabels.join(' • '))}</span>
+                </div>`
+              : ''
+          }
+          ${
+            activeMissingInfo?.hints.length
+              ? `<div class="muted-note">💡 Hint: ${escapeHtml(activeMissingInfo.hints.join(' • '))}</div>`
+              : ''
+          }
+
+          <div class="gp-audit-field-box ${tierUnsetHighlight ? 'is-missing' : ''}">
+            <div class="gp-counter-head">
+              <span class="gp-stat-label">Full Friendship Hearts</span>
+              <span class="muted-note">${getTierMeta(draft.tier).name}${!isTierConfirmed(activeFriend) && !draft.dirty ? ' (Unset)' : ''}</span>
+            </div>
+            <div class="gp-tier-strip" role="group" aria-label="Full Friendship Hearts">
+              ${tierButtons
+                .map(
+                  (tb) => `
+                <button class="gp-tier-btn ${draft.tier === tb.tier && (isTierConfirmed(activeFriend) || draft.dirty || tb.tier > 0) ? 'active' : ''}"
+                        type="button" title="${tb.title}" data-da-tier="${tb.tier}">
+                  ${tb.label}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="gp-audit-field-box ${daysMissingHighlight ? 'is-missing' : ''}">
+            <div class="gp-counter-head">
+              <span class="gp-stat-label">Days / Points Until Next Level</span>
+              <span class="muted-note">${draft.daysToNext === '' ? 'Not set' : `${draft.daysToNext}d left`}</span>
+            </div>
+            <div class="gp-counter-row">
+              <button class="gp-step-btn" type="button" data-da-days-step="-1">−</button>
+              <input class="gp-num-input" id="gp-da-days" type="number" min="0" max="180" placeholder="Enter days left..." value="${escapeHtml(draft.daysToNext)}">
+              <button class="gp-step-btn" type="button" data-da-days-step="1">+</button>
+            </div>
+          </div>
+
+          <div class="gp-audit-field-box">
+            <span class="gp-stat-label">Gift, Halo &amp; Protection Status</span>
+            <div class="gp-inline-toggles">
+              <button class="gp-toggle-pill t-gift ${draft.hasGiftForMe ? 'active' : ''}" type="button" data-da-toggle="hasGiftForMe">🎁 Pending</button>
+              <button class="gp-toggle-pill t-hold ${draft.holdingMyGift ? 'active' : ''}" type="button" data-da-toggle="holdingMyGift">⏳ Holding</button>
+              <button class="gp-toggle-pill t-sent ${draft.sentToday ? 'active' : ''}" type="button" data-da-toggle="sentToday">✉️ Sent Today</button>
+              <button class="gp-toggle-pill t-halo ${draft.blueHaloToday ? 'active' : ''}" type="button" data-da-toggle="blueHaloToday">🔵 Halo</button>
+              <button class="gp-toggle-pill t-irl ${draft.irlLock ? 'active' : ''}" type="button" data-da-toggle="irlLock">🏠 IRL</button>
+              <button class="gp-toggle-pill t-lucky ${draft.lucky ? 'active' : ''}" type="button" data-da-toggle="lucky">✨ Lucky</button>
+              <button class="gp-toggle-pill t-raid ${draft.raidOnly ? 'active' : ''}" type="button" data-da-toggle="raidOnly">⚔️ Raid-Only</button>
+            </div>
+          </div>
+
+          <div class="gp-audit-field-box ${catchMissingHighlight || loginMissingHighlight ? 'is-missing' : ''}">
+            <span class="gp-stat-label">Activity Check (Trim Signal)</span>
+            <div class="gp-settings-grid">
+              <div class="gp-field">
+                <label for="gp-da-catch">Recently Caught (PoGo)</label>
+                <select class="goal-select" id="gp-da-catch">
+                  <option value="unknown" ${draft.recentCatchStatus === 'unknown' ? 'selected' : ''}>Unknown</option>
+                  <option value="today" ${draft.recentCatchStatus === 'today' ? 'selected' : ''}>Today</option>
+                  <option value="yesterday" ${draft.recentCatchStatus === 'yesterday' ? 'selected' : ''}>Yesterday</option>
+                  <option value="2plus" ${draft.recentCatchStatus === '2plus' ? 'selected' : ''}>2+ Days Ago</option>
+                  <option value="hidden" ${draft.recentCatchStatus === 'hidden' ? 'selected' : ''}>Hidden</option>
+                </select>
+              </div>
+              <div class="gp-field">
+                <label for="gp-da-login">Last Login (Scopely)</label>
+                <select class="goal-select" id="gp-da-login">
+                  <option value="unknown" ${draft.scopelyLoginStatus === 'unknown' ? 'selected' : ''}>Unknown</option>
+                  <option value="recent" ${draft.scopelyLoginStatus === 'recent' ? 'selected' : ''}>Today / Yesterday</option>
+                  <option value="2plus" ${draft.scopelyLoginStatus === '2plus' ? 'selected' : ''}>2+ Days Ago</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <button class="gp-collapsible-trigger" id="gp-da-toggle-more" type="button" aria-expanded="${draft.moreOpen}">
+            <span>✏️ Rename / Optional Stats / Notes</span>
+            <span>${draft.moreOpen ? '▲' : '▼'}</span>
+          </button>
+
+          ${
+            draft.moreOpen
+              ? `<div class="gp-audit-field-box">
+                  <div class="gp-settings-grid">
+                    <div class="gp-field">
+                      <label for="gp-da-name">PGO Codename</label>
+                      <input class="gp-text-input" id="gp-da-name" type="text" value="${escapeHtml(draft.name)}">
+                    </div>
+                    <div class="gp-field">
+                      <label for="gp-da-display">Display Name</label>
+                      <input class="gp-text-input" id="gp-da-display" type="text" value="${escapeHtml(draft.displayName)}">
+                    </div>
+                    <div class="gp-field">
+                      <label for="gp-da-niantic">Niantic ID</label>
+                      <input class="gp-text-input" id="gp-da-niantic" type="text" value="${escapeHtml(draft.nianticId)}">
+                    </div>
+                    <div class="gp-field">
+                      <label for="gp-da-notes">Notes</label>
+                      <input class="gp-text-input" id="gp-da-notes" type="text" value="${escapeHtml(draft.notes)}">
+                    </div>
+                  </div>
+                  <div class="gp-snap-grid">
+                    <div class="gp-field">
+                      <label for="gp-da-snap-caught">Caught</label>
+                      <input class="gp-num-input" id="gp-da-snap-caught" type="number" min="0" placeholder="${latestSnap?.caught ?? 'Opt.'}" value="${escapeHtml(draft.snapCaught)}">
+                    </div>
+                    <div class="gp-field">
+                      <label for="gp-da-snap-dist">Distance (km)</label>
+                      <input class="gp-num-input" id="gp-da-snap-dist" type="number" min="0" step="0.1" placeholder="${latestSnap?.distance ?? 'Opt.'}" value="${escapeHtml(draft.snapDistance)}">
+                    </div>
+                    <div class="gp-field">
+                      <label for="gp-da-snap-bat">Battles Won</label>
+                      <input class="gp-num-input" id="gp-da-snap-bat" type="number" min="0" placeholder="${latestSnap?.battles ?? 'Opt.'}" value="${escapeHtml(draft.snapBattles)}">
+                    </div>
+                  </div>
+                </div>`
+              : ''
+          }
+
+          <div class="gp-stepper-primary-row">
+            <button class="btn btn-primary gp-stepper-primary-btn" id="gp-da-primary" type="button">
+              ${draft.dirty ? '💾 Save &amp; Next →' : '✓ Looks Good →'}
+            </button>
+          </div>
+
+          <div class="gp-stepper-footer">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn" id="gp-da-back" type="button" ${canGoBack ? '' : 'disabled'}>← Back</button>
+              <button class="btn" id="gp-da-skip" type="button">Skip →</button>
+              ${
+                undoStack.size > 0
+                  ? `<button class="btn" id="gp-btn-undo" type="button">↩ Undo (${undoStack.size})</button>`
+                  : ''
+              }
+            </div>
+            ${
+              subMode === 'az'
+                ? `<button class="btn btn-sub" id="gp-da-remove" type="button">🗑️ Not on List</button>`
+                : ''
+            }
+          </div>
+        </section>
+      `;
+    }
+
+    return `
+      <section class="glass-card gp-queue-card">
+        <div class="gp-toolbar-row">
+          <div class="pill-group" role="group" aria-label="Audit Type">
+            <button class="pill-btn ${subMode === 'missing' ? 'active' : ''}" type="button" data-da-submode="missing">
+              🔍 Missing Data (${missingData.totalMissing})
+            </button>
+            <button class="pill-btn ${subMode === 'az' ? 'active' : ''}" type="button" data-da-submode="az">
+              🔤 A–Z Looks Good (${azReviewedCount}/${azFriends.length})
+            </button>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${
+              subMode === 'missing' && (state.dataAudit.missingSkippedIds || []).length > 0
+                ? `<button class="btn" id="gp-da-reset-skips" type="button">Reset Skips (${state.dataAudit.missingSkippedIds.length})</button>`
+                : ''
+            }
+            ${
+              subMode === 'az' && azFriends.length > 0
+                ? `<button class="btn" id="gp-da-restart-az" type="button">↺ Restart from A</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        <div class="gp-audit-progress-wrap">
+          <div class="gp-counter-head">
+            <span class="muted-note">
+              ${
+                subMode === 'missing'
+                  ? `<b>${missingData.completeCount}</b> / ${totalFriends} complete (${missingPct}%) • ${missingData.unsetHeartsCount} unset hearts • ${missingData.missingDaysCount} missing days`
+                  : activeFriend
+                    ? `Pass progress: <b>${azReviewedCount}</b> / ${azFriends.length} (${azPct}%) • At <b>${escapeHtml(activeFriend.name)}</b>`
+                    : `Pass progress: <b>${azReviewedCount}</b> / ${azFriends.length} (${azPct}%)`
+              }
+            </span>
+          </div>
+          <div class="gp-audit-progress-track">
+            <div class="gp-audit-progress-fill" style="width:${subMode === 'missing' ? missingPct : azPct}%;"></div>
+          </div>
+        </div>
+
+        ${
+          subMode === 'az' && azFriends.length > 0
+            ? `<div class="gp-letter-bar" aria-label="Jump to letter">
+                ${letters
+                  .map(
+                    (l) => `<button class="gp-letter-btn ${currentLetter === l ? 'active' : ''}" type="button" data-da-letter="${l}">${l}</button>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        ${toastMessage ? `<div class="gp-toast">${escapeHtml(toastMessage)}</div>` : ''}
+      </section>
+
+      ${cardHtml}
+    `;
+  }
+
+  // --- TAB 4: TRIM AUDIT ---
   function renderAuditTab(audit) {
     const activeList = audit[auditBucket] || [];
     const descriptions = {
@@ -990,6 +1410,7 @@ export function mount(container) {
             <h3 class="section-heading" style="font-size:1.15rem;">➕ Add New Friend</h3>
             <button class="icon-btn" id="gp-btn-close-add" type="button" aria-label="Close">✕</button>
           </div>
+          ${addModalContext ? `<div class="gp-missed-context">📋 ${escapeHtml(addModalContext)}</div>` : ''}
 
           <div class="gp-settings-grid">
             <div class="gp-field">
@@ -1215,6 +1636,7 @@ export function mount(container) {
     let tabContent = '';
     if (state.activeTab === 'session') tabContent = renderSessionTab();
     else if (state.activeTab === 'roster') tabContent = renderRosterTab(audit);
+    else if (state.activeTab === 'dataAudit') tabContent = renderDataAuditTab();
     else if (state.activeTab === 'audit') tabContent = renderAuditTab(audit);
     else tabContent = renderSettingsTab();
 
@@ -1301,12 +1723,16 @@ export function mount(container) {
     container.querySelector('#gp-btn-roster-export')?.addEventListener('click', runExportCsv);
     container.querySelector('#gp-btn-export-csv')?.addEventListener('click', runExportCsv);
 
-    // Undo button (available in Session & Roster)
+    // Undo button (available in Session, Roster & Data Audit)
     container.querySelector('#gp-btn-undo')?.addEventListener('click', () => {
       const prev = undoStack.pop();
       if (!prev) return;
       state.friends = prev.friends;
       state.session = prev.session;
+      if (prev.dataAudit) state.dataAudit = prev.dataAudit;
+      auditDraft = null;
+      missingForcedId = null;
+      azPassComplete = false;
       setToast('Undid last action.');
       persistAndRender();
     });
@@ -1496,6 +1922,7 @@ export function mount(container) {
     }
 
     container.querySelector('#gp-btn-open-add-modal')?.addEventListener('click', () => {
+      addModalContext = '';
       addModalOpen = true;
       render();
     });
@@ -1594,6 +2021,234 @@ export function mount(container) {
     container.querySelector('#gp-btn-show-more')?.addEventListener('click', () => {
       rosterLimit += 50;
       render();
+    });
+
+    // --- Data Audit Tab Events ---
+    container.querySelectorAll('[data-da-submode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.dataAudit.subMode = btn.dataset.daSubmode;
+        auditDraft = null;
+        missingForcedId = null;
+        azPassComplete = false;
+        toastMessage = '';
+        persistAndRender();
+      });
+    });
+
+    container.querySelectorAll('[data-da-letter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const azFriends = getAlphabeticalFriends(state.friends);
+        const targetIdx = findAzLetterIndex(azFriends, btn.dataset.daLetter);
+        if (azFriends[targetIdx]) {
+          state.dataAudit.azCursorName = azFriends[targetIdx].name;
+          azPassComplete = false;
+          auditDraft = null;
+          persistAndRender();
+        }
+      });
+    });
+
+    container.querySelector('#gp-da-restart-az')?.addEventListener('click', () => {
+      const azFriends = getAlphabeticalFriends(state.friends);
+      state.dataAudit.azCursorName = azFriends[0]?.name || '';
+      state.dataAudit.azReviewedIds = [];
+      azPassComplete = false;
+      auditDraft = null;
+      setToast('Restarted A–Z audit from the beginning.');
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-da-reset-skips')?.addEventListener('click', () => {
+      state.dataAudit.missingSkippedIds = [];
+      missingForcedId = null;
+      auditDraft = null;
+      setToast('Cleared skipped missing-data items.');
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-da-missed-friend')?.addEventListener('click', () => {
+      const { activeFriend } = getActiveDataAuditContext();
+      addModalContext = activeFriend
+        ? `Adding missed friend near "${activeFriend.name}" — your A–Z spot will stay right here.`
+        : 'Adding missed friend to your roster.';
+      addModalOpen = true;
+      render();
+    });
+
+    const syncDaPrimaryLabel = () => {
+      const btn = container.querySelector('#gp-da-primary');
+      if (btn && auditDraft) {
+        btn.innerHTML = auditDraft.dirty ? '💾 Save &amp; Next →' : '✓ Looks Good →';
+      }
+    };
+
+    container.querySelectorAll('[data-da-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!auditDraft) return;
+        auditDraft.tier = Number(btn.dataset.daTier);
+        auditDraft.dirty = true;
+        render();
+      });
+    });
+
+    container.querySelectorAll('[data-da-days-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!auditDraft) return;
+        const delta = Number(btn.dataset.daDaysStep);
+        const cur = auditDraft.daysToNext === '' ? (delta > 0 ? 0 : 1) : Number(auditDraft.daysToNext);
+        auditDraft.daysToNext = String(Math.max(0, Math.min(180, cur + delta)));
+        auditDraft.dirty = true;
+        render();
+      });
+    });
+
+    container.querySelector('#gp-da-days')?.addEventListener('input', (e) => {
+      if (!auditDraft) return;
+      auditDraft.daysToNext = e.target.value.trim();
+      auditDraft.dirty = true;
+      syncDaPrimaryLabel();
+    });
+
+    container.querySelectorAll('[data-da-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!auditDraft) return;
+        const field = btn.dataset.daToggle;
+        auditDraft[field] = !auditDraft[field];
+        auditDraft.dirty = true;
+        render();
+      });
+    });
+
+    container.querySelector('#gp-da-catch')?.addEventListener('change', (e) => {
+      if (!auditDraft) return;
+      auditDraft.recentCatchStatus = e.target.value;
+      auditDraft.dirty = true;
+      syncDaPrimaryLabel();
+    });
+
+    container.querySelector('#gp-da-login')?.addEventListener('change', (e) => {
+      if (!auditDraft) return;
+      auditDraft.scopelyLoginStatus = e.target.value;
+      auditDraft.dirty = true;
+      syncDaPrimaryLabel();
+    });
+
+    container.querySelector('#gp-da-toggle-more')?.addEventListener('click', () => {
+      if (!auditDraft) return;
+      auditDraft.moreOpen = !auditDraft.moreOpen;
+      render();
+    });
+
+    const bindDaText = (selector, key) => {
+      container.querySelector(selector)?.addEventListener('input', (e) => {
+        if (!auditDraft) return;
+        auditDraft[key] = e.target.value;
+        auditDraft.dirty = true;
+        syncDaPrimaryLabel();
+      });
+    };
+    bindDaText('#gp-da-name', 'name');
+    bindDaText('#gp-da-display', 'displayName');
+    bindDaText('#gp-da-niantic', 'nianticId');
+    bindDaText('#gp-da-notes', 'notes');
+    bindDaText('#gp-da-snap-caught', 'snapCaught');
+    bindDaText('#gp-da-snap-dist', 'snapDistance');
+    bindDaText('#gp-da-snap-bat', 'snapBattles');
+
+    container.querySelector('#gp-da-primary')?.addEventListener('click', () => {
+      const ctx = getActiveDataAuditContext();
+      if (!ctx.activeFriend || !auditDraft) return;
+      const wasDirty = auditDraft.dirty;
+      const curFriend = ctx.activeFriend;
+
+      snapshotForUndo();
+      const updated = applyAuditCardSave(curFriend, auditDraft, todayKey);
+      updateFriendById(curFriend.id, () => updated);
+
+      if (ctx.subMode === 'missing') {
+        missingBackStack.push(curFriend.id);
+        missingForcedId = null;
+        // If user clicked "Looks Good" without filling optional/remaining fields, skip it for this session so it advances
+        const stillMissing = evaluateMissingData(updated, todayKey).hasMissing;
+        if (stillMissing && !(state.dataAudit.missingSkippedIds || []).includes(curFriend.id)) {
+          state.dataAudit.missingSkippedIds = [...(state.dataAudit.missingSkippedIds || []), curFriend.id];
+        }
+        setToast(wasDirty ? `Saved ${updated.name}.` : `Confirmed ${updated.name}.`);
+      } else {
+        const rev = new Set(state.dataAudit.azReviewedIds || []);
+        rev.add(curFriend.id);
+        state.dataAudit.azReviewedIds = [...rev];
+
+        const nextAz = getAlphabeticalFriends(state.friends);
+        const curPos = nextAz.findIndex((f) => f.id === curFriend.id);
+        if (curPos >= 0 && curPos + 1 < nextAz.length) {
+          state.dataAudit.azCursorName = nextAz[curPos + 1].name;
+          azPassComplete = false;
+        } else {
+          azPassComplete = true;
+        }
+        setToast(wasDirty ? `Saved ${updated.name} & moved next.` : `Confirmed ${updated.name}.`);
+      }
+
+      auditDraft = null;
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-da-skip')?.addEventListener('click', () => {
+      const ctx = getActiveDataAuditContext();
+      if (!ctx.activeFriend) return;
+      if (ctx.subMode === 'missing') {
+        missingBackStack.push(ctx.activeFriend.id);
+        missingForcedId = null;
+        if (!(state.dataAudit.missingSkippedIds || []).includes(ctx.activeFriend.id)) {
+          state.dataAudit.missingSkippedIds = [...(state.dataAudit.missingSkippedIds || []), ctx.activeFriend.id];
+        }
+      } else {
+        const nextIdx = ctx.azIdx + 1;
+        if (nextIdx < ctx.azFriends.length) {
+          state.dataAudit.azCursorName = ctx.azFriends[nextIdx].name;
+          azPassComplete = false;
+        } else {
+          azPassComplete = true;
+        }
+      }
+      auditDraft = null;
+      setToast(`Skipped ${ctx.activeFriend.name}.`);
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-da-back')?.addEventListener('click', () => {
+      const ctx = getActiveDataAuditContext();
+      if (ctx.subMode === 'missing') {
+        const prevId = missingBackStack.pop();
+        if (!prevId) return;
+        state.dataAudit.missingSkippedIds = (state.dataAudit.missingSkippedIds || []).filter((id) => id !== prevId);
+        missingForcedId = prevId;
+      } else if (ctx.azIdx > 0) {
+        state.dataAudit.azCursorName = ctx.azFriends[ctx.azIdx - 1].name;
+        azPassComplete = false;
+      }
+      auditDraft = null;
+      persistAndRender();
+    });
+
+    container.querySelector('#gp-da-remove')?.addEventListener('click', () => {
+      const ctx = getActiveDataAuditContext();
+      if (!ctx.activeFriend) return;
+      const target = ctx.activeFriend;
+      if (!window.confirm(`Remove ${target.name} from your tracked friends list (not on PoGo list)?`)) return;
+      snapshotForUndo();
+      const nextFriend = ctx.azFriends[ctx.azIdx + 1] || ctx.azFriends[ctx.azIdx - 1] || null;
+      state.friends = state.friends.filter((f) => f.id !== target.id);
+      state.dataAudit.azReviewedIds = (state.dataAudit.azReviewedIds || []).filter((id) => id !== target.id);
+      if (nextFriend) {
+        state.dataAudit.azCursorName = nextFriend.name;
+      } else {
+        azPassComplete = true;
+      }
+      auditDraft = null;
+      setToast(`Removed ${target.name}.`);
+      persistAndRender();
     });
 
     // --- Audit Tab Events ---
@@ -1777,6 +2432,7 @@ export function mount(container) {
     if (addModalEl) {
       const closeAdd = () => {
         addModalOpen = false;
+        addModalContext = '';
         render();
       };
       container.querySelector('#gp-btn-close-add')?.addEventListener('click', closeAdd);
@@ -1806,6 +2462,7 @@ export function mount(container) {
             nianticId: (container.querySelector('#gp-new-niantic')?.value || '').trim(),
             gamesList: (container.querySelector('#gp-new-games')?.value || '').trim(),
             tier: Number(container.querySelector('#gp-new-tier')?.value || 0),
+            tierConfirmed: true,
             daysToNext: container.querySelector('#gp-new-days')?.value.trim(),
             role: container.querySelector('#gp-new-role')?.value || 'both',
             hasGiftForMe: Boolean(container.querySelector('#gp-new-waiting')?.checked),
@@ -1826,6 +2483,7 @@ export function mount(container) {
           bulkPinnedIds.unshift(friend.id);
         }
         addModalOpen = false;
+        addModalContext = '';
         setToast(`Added ${name}.`);
         persistAndRender();
       });
@@ -1949,6 +2607,7 @@ export function mount(container) {
           userId,
           role,
           tier,
+          tierConfirmed: true,
           remoteTradeReady: tier === 5 ? f.remoteTradeReady : false,
           daysToNext,
           notes,
