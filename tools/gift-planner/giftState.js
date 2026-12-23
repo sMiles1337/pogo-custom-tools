@@ -1,13 +1,12 @@
-// Persisted State, Initial Seed Loading, Shadow Level Sync & Undo Stack for Friend & Gift Planner
+// Persisted State, Shadow Level Sync & Undo Stack for Friend & Gift Planner
+// Zero hardcoded personal data: starts clean on a new browser while preserving 100% of existing localStorage rosters.
 import { LEGACY_SHADOW_KEY } from '../../js/storage.js';
 import { getLevelInfo } from '../shadow-level/levelData.js';
-import { cloneDefaultThresholds, getEffectiveCaps, getLocalDateKey, isValidDateKey } from './giftLogic.js';
-import { SEED_DATE, SEED_FRIENDS, SEED_VERSION } from './seedData.js';
+import { cloneDefaultThresholds, getLocalDateKey, isValidDateKey } from './giftLogic.js';
 
 export const GIFT_STORAGE_KEY = 'pogo_gift_planner_data';
 
 export const DEFAULT_GIFT_STATE = {
-  seedVersion: SEED_VERSION,
   activeTab: 'session', // 'session' | 'roster' | 'dataAudit' | 'audit' | 'settings'
   settings: {
     trainerLevel: 70,
@@ -43,22 +42,6 @@ export function cloneDefaultGiftState() {
   return JSON.parse(JSON.stringify(DEFAULT_GIFT_STATE));
 }
 
-export function buildSeededGiftState(todayKey = getLocalDateKey()) {
-  const base = cloneDefaultGiftState();
-  const caps = getEffectiveCaps(base.settings);
-  base.seedVersion = SEED_VERSION;
-  base.session.date = todayKey;
-  base.session.giftsOnHand = 40; // User still holds gifts in bag; editable anytime
-  // On 2026-12-22 the user already maxed out daily sends; resets to 0 on future dates
-  base.session.sendsUsedToday = todayKey === SEED_DATE ? caps.dailySendCap : 0;
-  base.friends = JSON.parse(JSON.stringify(SEED_FRIENDS)).map((f) => ({
-    ...f,
-    tierConfirmed: (Number(f.tier) || 0) > 0,
-    lastAuditedDate: null,
-  }));
-  return base;
-}
-
 export function readShadowTrackerLevel() {
   try {
     const raw = localStorage.getItem(LEGACY_SHADOW_KEY);
@@ -76,23 +59,15 @@ export function readShadowTrackerLevel() {
 
 export function loadGiftState(todayKey = getLocalDateKey()) {
   const base = cloneDefaultGiftState();
+  base.session.date = todayKey;
+
   try {
     const raw = localStorage.getItem(GIFT_STORAGE_KEY);
     if (!raw) {
-      // Auto-seed with the user's initial 477-friend dataset on first load
-      const seeded = buildSeededGiftState(todayKey);
-      saveGiftState(seeded);
-      return seeded;
+      return base;
     }
 
     const parsed = JSON.parse(raw);
-
-    // If user previously visited with an empty list before seed was bundled, auto-seed once
-    if ((!Array.isArray(parsed.friends) || parsed.friends.length === 0) && !parsed.seedVersion) {
-      const seeded = buildSeededGiftState(todayKey);
-      saveGiftState(seeded);
-      return seeded;
-    }
 
     const mergedThresholds = {
       ...cloneDefaultThresholds(),
@@ -141,7 +116,6 @@ export function loadGiftState(todayKey = getLocalDateKey()) {
       : [];
 
     return {
-      seedVersion: parsed.seedVersion || SEED_VERSION,
       activeTab: ['session', 'roster', 'dataAudit', 'audit', 'settings'].includes(parsed.activeTab)
         ? parsed.activeTab
         : 'session',

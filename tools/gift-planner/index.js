@@ -31,13 +31,11 @@ import {
   sentToday,
 } from './giftLogic.js';
 import {
-  buildSeededGiftState,
   createUndoStack,
   loadGiftState,
   readShadowTrackerLevel,
   saveGiftState,
 } from './giftState.js';
-import { SEED_FRIENDS } from './seedData.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -1337,19 +1335,15 @@ export function mount(container) {
 
       <section class="glass-card gp-queue-card">
         <div class="gp-queue-header">
-          <h3 class="section-heading">📥 Export, Seed &amp; Import</h3>
+          <h3 class="section-heading">📥 Export &amp; Import (CSV / Text Paste)</h3>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button class="btn" id="gp-btn-export-csv" type="button">📥 Export Roster CSV</button>
             <button class="btn" id="gp-btn-template" type="button">📄 CSV Template</button>
           </div>
         </div>
         <p class="muted-note">
-          Export your full friends list anytime as CSV (includes <code>userId</code>, <code>nianticId</code>, <code>displayName</code>, <code>gamesList</code>, gift status, blue halo, and stats). You can also reload your initial 12/22 seed dataset below.
+          Export your full friends list anytime as CSV (includes <code>userId</code>, <code>nianticId</code>, <code>displayName</code>, <code>gamesList</code>, gift status, blue halo, and stats). For full app-wide JSON backups across all tools, use <b>⚙️ Global Settings</b> in the top bar.
         </p>
-
-        <div class="gp-toolbar-row">
-          <button class="btn btn-sub" id="gp-btn-reload-seed" type="button">🌱 Reset to Initial Seed (${SEED_FRIENDS.length} Friends)</button>
-        </div>
 
         <div class="gp-settings-grid" style="grid-template-columns: repeat(3, 1fr);">
           <div class="gp-field">
@@ -2350,19 +2344,6 @@ export function mount(container) {
     container.querySelector('#gp-btn-reset-thresholds')?.addEventListener('click', () => {
       state.settings.thresholds = cloneDefaultThresholds();
       setToast('Reset trim thresholds to defaults.');
-      persistAndRender();
-    });
-
-    container.querySelector('#gp-btn-reload-seed')?.addEventListener('click', () => {
-      if (!window.confirm(`Replace your current list with the initial ${SEED_FRIENDS.length}-friend seed dataset?`)) return;
-      snapshotForUndo();
-      const seeded = buildSeededGiftState(todayKey);
-      seeded.settings = state.settings;
-      seeded.activeTab = state.activeTab;
-      state = seeded;
-      bulkPinnedIds = null;
-      bulkEditedIds.clear();
-      setToast(`Loaded initial seed (${state.friends.length} friends).`);
       persistAndRender();
     });
 

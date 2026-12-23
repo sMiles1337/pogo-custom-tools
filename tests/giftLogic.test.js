@@ -24,7 +24,6 @@ import {
   parseImportText,
   sentToday,
 } from '../tools/gift-planner/giftLogic.js';
-import { SEED_DATE, SEED_FRIENDS } from '../tools/gift-planner/seedData.js';
 
 const TODAY = '2026-12-22';
 const TOMORROW = addDaysToDateKey(TODAY, 1);
@@ -345,44 +344,53 @@ test('applyBulkEdit updates tier, role, halo, sentToday, holding, and IRL lock',
   assert.equal(r1.friends[2].protected, false);
 });
 
-test('Seeded 477-friend dataset preserves metadata and auto-clears sent-today cycle tomorrow', () => {
-  assert.equal(SEED_FRIENDS.length, 477);
-  const first = SEED_FRIENDS[0];
-  assert.equal(first.name, '00connection');
+test('Imported PoGo CSV preserves metadata and auto-clears sent-today cycle tomorrow', () => {
+  const sampleCsv = [
+    'PGO_codename,userId,nianticId,displayName,games_list,Full Friendship Hearts,Points Until Next Level,Lucky,IRL Friend,Blue Halo For 12/22,Holding Gift (Cannot Receive From Me),Sent Gift (Available For Me to Open)',
+    'sample_one,U:123,NianticOne,DisplayOne,PGO,1,1,FALSE,FALSE,FALSE,TRUE,FALSE',
+    'sample_halo,U:456,NianticTwo,DisplayTwo,PGO,4,,FALSE,TRUE,TRUE,TRUE,FALSE',
+  ].join('\n');
+
+  const parsed = parseImportText(sampleCsv, { todayKey: TODAY });
+  assert.equal(parsed.records.length, 2);
+
+  const first = parsed.records[0];
+  assert.equal(first.name, 'sample_one');
   assert.equal(first.tier, 1);
   assert.equal(first.daysToNext, 1);
   assert.equal(first.holdingMyGift, true);
-  assert.equal(first.nianticId, 'Pretend2B');
-  assert.equal(first.displayName, 'Pretend4A');
+  assert.equal(first.nianticId, 'NianticOne');
+  assert.equal(first.displayName, 'DisplayOne');
 
-  // 39isochan has Blue Halo + Holding on 12/22 -> blocked today via sentToday, auto-clearable tomorrow!
-  const iso = SEED_FRIENDS.find((f) => f.name === '39isochan');
-  assert.ok(iso);
-  assert.equal(hasBlueHaloToday(iso, SEED_DATE), true);
-  assert.equal(sentToday(iso, SEED_DATE), true);
-  assert.equal(iso.holdingMyGift, false);
+  // Blue Halo + Holding on TODAY -> blocked today via sentToday, auto-clearable tomorrow!
+  const haloRow = parsed.records[1];
+  assert.equal(hasBlueHaloToday(haloRow, TODAY), true);
+  assert.equal(sentToday(haloRow, TODAY), true);
+  assert.equal(haloRow.holdingMyGift, false);
+  assert.equal(haloRow.protected, true);
+  assert.deepEqual(haloRow.protectTags, ['irl']);
 
   const todayQueues = buildSessionQueues({
-    friends: [iso],
-    todayKey: SEED_DATE,
+    friends: [haloRow],
+    todayKey: TODAY,
     opensRemaining: 10,
     giftsOnHand: 10,
   });
   assert.equal(todayQueues.sendQueue.length, 0);
 
   const tomorrowQueues = buildSessionQueues({
-    friends: [iso],
-    todayKey: addDaysToDateKey(SEED_DATE, 1),
+    friends: [haloRow],
+    todayKey: TOMORROW,
     opensRemaining: 10,
     giftsOnHand: 10,
   });
   assert.equal(tomorrowQueues.sendQueue.length, 1);
-  assert.equal(tomorrowQueues.sendQueue[0].friend.name, '39isochan');
+  assert.equal(tomorrowQueues.sendQueue[0].friend.name, 'sample_halo');
 
   // CSV export preserves userId/nianticId/displayName/gamesList
-  const csv = exportFriendsCsv([first, iso], SEED_DATE);
+  const csv = exportFriendsCsv([first, haloRow], TODAY);
   assert.ok(csv.includes('userId,nianticId,displayName,gamesList'));
-  assert.ok(csv.includes('Pretend2B'));
+  assert.ok(csv.includes('NianticOne'));
 });
 
 test('Send queue respects Math.min(giftsOnHand, sendsRemaining) and customSendCap', () => {

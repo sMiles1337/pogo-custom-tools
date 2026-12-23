@@ -322,6 +322,46 @@
   gap: 6px;
 }
 
+.settings-icon-btn {
+  position: relative;
+}
+
+.settings-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+  display: none;
+}
+
+.settings-dot.visible {
+  display: block;
+}
+
+.backup-safety-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.backup-safety-box.stale {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.backup-safety-box.fresh {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.08);
+}
+
 footer.shell-footer {
   text-align: center;
   font-size: 0.75rem;

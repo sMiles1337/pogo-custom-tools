@@ -37,7 +37,9 @@
         <span class="route-crumb" id="lbl-route-crumb">Tool Hub</span>
       </div>
       <div class="shell-actions">
-        <button class="icon-btn" id="btn-open-settings" type="button" aria-label="Open global settings" title="Settings &amp; Backup">⚙️</button>
+        <button class="icon-btn settings-icon-btn" id="btn-open-settings" type="button" aria-label="Open global settings" title="Settings &amp; Backup">
+          ⚙️<span class="settings-dot" id="settings-backup-dot" aria-hidden="true"></span>
+        </button>
       </div>
     </header>
 
@@ -92,23 +94,34 @@
       </div>
 
       <div class="settings-group">
-        <span class="settings-group-title">Backup &amp; Restore</span>
-        <p class="muted-note">Export all tools in one JSON file, or import either a PoGo Toolkit backup or legacy Shadow Level backup.</p>
+        <span class="settings-group-title">Backup &amp; Restore (Local PC / Device)</span>
+        <div class="backup-safety-box" id="lbl-backup-safety">Checking saved data...</div>
+        <p class="muted-note">All backups save strictly to your device — never uploaded or committed to GitHub. Supports v3, v2, and legacy Shadow Level JSON files.</p>
         <div style="display: flex; flex-direction: column; gap: 8px;">
-          <button class="btn" id="btn-global-export" type="button">📥 Export All Data (JSON)</button>
+          <button class="btn btn-primary" id="btn-global-export" type="button">📥 Download Full Backup (JSON)</button>
+          <button class="btn" id="btn-global-save-pc" type="button" style="display: none;">💾 Save Backup to PC Folder...</button>
           <button class="btn" id="btn-global-import" type="button">📤 Import Backup (JSON)</button>
+          <button class="btn" id="btn-rollback-import" type="button" style="display: none;">↩ Undo Last Import</button>
           <input type="file" id="file-global-import" accept=".json" style="display: none;">
         </div>
       </div>
 
       <div class="settings-group">
+        <span class="settings-group-title">App Updates &amp; Offline Cache</span>
+        <p class="muted-note">Refresh app code from the network without touching your saved friends, XP, or settings.</p>
+        <button class="btn" id="btn-refresh-app-cache" type="button">🔄 Refresh App Cache (Keeps All Data)</button>
+      </div>
+
+      <div class="settings-group">
         <span class="settings-group-title">Reset Saved Data</span>
+        <p class="muted-note">A safety backup JSON downloads automatically before any reset.</p>
         <div class="settings-reset-list" id="settings-reset-list"></div>
         <button class="btn btn-sub" id="btn-reset-all-data" type="button">⚠️ Reset Everything</button>
       </div>
 
       <div class="muted-note" id="lbl-settings-status" style="min-height: 18px; color: var(--accent-primary);"></div>
       <div class="muted-note" id="lbl-pwa-status" style="text-align: center;">Checking Offline Cache...</div>
+      <div class="muted-note" id="lbl-persist-status" style="text-align: center;"></div>
     </div>
   </div>
 

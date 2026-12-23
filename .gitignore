@@ -4,3 +4,6 @@ Thumbs.db
 
 # Temp files
 build_icons.ps1
+
+# Personal local PC backups (never commit to GitHub)
+local-backups/
