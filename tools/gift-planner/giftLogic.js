@@ -1058,6 +1058,81 @@ export function applyBulkEdit(friends = [], selectedIds = [], patch = {}, todayK
   return { friends: nextFriends, updatedCount };
 }
 
+/**
+ * Pure single-field inline edit mutator used by Inline Bulk Edit Mode.
+ * Supported fields:
+ *   'tier' | 'daysToNext' | 'hasGiftForMe' | 'holdingMyGift' | 'sentToday'
+ *   | 'blueHaloToday' | 'irlLock' | 'lucky' | 'raidOnly'
+ *
+ * Note: Toggling 'blueHaloToday' sets/clears lastInteractionDate directly without
+ * mutating daysToNext, so manual entry of ground-truth days from PoGo never drifts.
+ */
+export function applyInlineEdit(friend, field, value, todayKey = getLocalDateKey()) {
+  const next = { ...friend };
+
+  switch (field) {
+    case 'tier': {
+      const t = Math.max(0, Math.min(5, Number.isFinite(Number(value)) ? Math.floor(Number(value)) : 0));
+      next.tier = t;
+      if (t !== 5) next.remoteTradeReady = false;
+      break;
+    }
+    case 'daysToNext': {
+      if (value === null || value === undefined || String(value).trim() === '') {
+        next.daysToNext = null;
+      } else {
+        const n = Math.floor(Number(value));
+        next.daysToNext = Number.isFinite(n) ? Math.max(0, Math.min(180, n)) : null;
+      }
+      break;
+    }
+    case 'hasGiftForMe': {
+      next.hasGiftForMe = Boolean(value);
+      break;
+    }
+    case 'holdingMyGift': {
+      const holding = Boolean(value);
+      next.holdingMyGift = holding;
+      next.holdingMyGiftSince = holding ? next.holdingMyGiftSince || todayKey : null;
+      break;
+    }
+    case 'sentToday': {
+      next.lastSentDate = Boolean(value) ? todayKey : null;
+      break;
+    }
+    case 'blueHaloToday': {
+      next.lastInteractionDate = Boolean(value) ? todayKey : null;
+      break;
+    }
+    case 'irlLock': {
+      const currentTags = Array.isArray(next.protectTags) ? [...next.protectTags] : [];
+      const hasIrl = currentTags.includes('irl');
+      const wantIrl = Boolean(value);
+      let nextTags = currentTags;
+      if (wantIrl && !hasIrl) {
+        nextTags = [...currentTags, 'irl'];
+      } else if (!wantIrl && hasIrl) {
+        nextTags = currentTags.filter((t) => t !== 'irl');
+      }
+      next.protectTags = nextTags;
+      next.protected = nextTags.length > 0;
+      break;
+    }
+    case 'lucky': {
+      next.lucky = Boolean(value);
+      break;
+    }
+    case 'raidOnly': {
+      next.role = Boolean(value) ? 'raid' : 'both';
+      break;
+    }
+    default:
+      break;
+  }
+
+  return next;
+}
+
 export function exportFriendsCsv(friends = [], todayKey = getLocalDateKey()) {
   const headers = [
     'name',

@@ -4,6 +4,7 @@ import {
   addDaysToDateKey,
   advanceFriendshipPoints,
   applyBulkEdit,
+  applyInlineEdit,
   applyInteraction,
   buildSessionQueues,
   computeSnapshotDelta,
@@ -421,4 +422,64 @@ test('Send queue respects Math.min(giftsOnHand, sendsRemaining) and customSendCa
   assert.equal(lowCap.sendQueue.length, 4);
   assert.equal(lowCap.effectiveSendLimit, 4);
   assert.equal(lowCap.sendLimitedBy, 'dailyCap');
+});
+
+test('applyInlineEdit updates hearts, daysToNext, gift flags, blue halo, IRL lock, lucky, and raidOnly cleanly', () => {
+  let f = createFriend(
+    { name: 'InlineTester', tier: 5, remoteTradeReady: true, daysToNext: 19, protectTags: ['raid'] },
+    TODAY
+  );
+
+  // Lowering tier from 5 to 3 clears remoteTradeReady
+  f = applyInlineEdit(f, 'tier', 3, TODAY);
+  assert.equal(f.tier, 3);
+  assert.equal(f.remoteTradeReady, false);
+
+  // Updating daysToNext & clearing it
+  f = applyInlineEdit(f, 'daysToNext', '12', TODAY);
+  assert.equal(f.daysToNext, 12);
+
+  // Toggling blueHaloToday ON does NOT silently decrement daysToNext
+  f = applyInlineEdit(f, 'blueHaloToday', true, TODAY);
+  assert.equal(hasBlueHaloToday(f, TODAY), true);
+  assert.equal(f.daysToNext, 12);
+
+  f = applyInlineEdit(f, 'blueHaloToday', false, TODAY);
+  assert.equal(hasBlueHaloToday(f, TODAY), false);
+
+  // Clearing daysToNext to empty string -> null
+  f = applyInlineEdit(f, 'daysToNext', '', TODAY);
+  assert.equal(f.daysToNext, null);
+
+  // Gift flags: pending, holding (tracks date), sentToday
+  f = applyInlineEdit(f, 'hasGiftForMe', true, TODAY);
+  assert.equal(f.hasGiftForMe, true);
+
+  f = applyInlineEdit(f, 'holdingMyGift', true, TODAY);
+  assert.equal(f.holdingMyGift, true);
+  assert.equal(f.holdingMyGiftSince, TODAY);
+  f = applyInlineEdit(f, 'holdingMyGift', false, TODAY);
+  assert.equal(f.holdingMyGift, false);
+  assert.equal(f.holdingMyGiftSince, null);
+
+  f = applyInlineEdit(f, 'sentToday', true, TODAY);
+  assert.equal(sentToday(f, TODAY), true);
+  f = applyInlineEdit(f, 'sentToday', false, TODAY);
+  assert.equal(sentToday(f, TODAY), false);
+
+  // IRL lock adds 'irl' while preserving existing 'raid' tag, and removing 'irl' keeps 'raid'
+  f = applyInlineEdit(f, 'irlLock', true, TODAY);
+  assert.deepEqual(f.protectTags, ['raid', 'irl']);
+  assert.equal(f.protected, true);
+  f = applyInlineEdit(f, 'irlLock', false, TODAY);
+  assert.deepEqual(f.protectTags, ['raid']);
+  assert.equal(f.protected, true);
+
+  // Lucky & Raid-Only toggles
+  f = applyInlineEdit(f, 'lucky', true, TODAY);
+  assert.equal(f.lucky, true);
+  f = applyInlineEdit(f, 'raidOnly', true, TODAY);
+  assert.equal(f.role, 'raid');
+  f = applyInlineEdit(f, 'raidOnly', false, TODAY);
+  assert.equal(f.role, 'both');
 });

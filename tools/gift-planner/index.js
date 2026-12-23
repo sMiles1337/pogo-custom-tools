@@ -4,7 +4,7 @@ import {
   FRIENDSHIP_TIERS,
   FRIENDS_LIST_CAP,
   PROTECT_TAG_OPTIONS,
-  applyBulkEdit,
+  applyInlineEdit,
   applyInteraction,
   buildSessionQueues,
   cloneDefaultThresholds,
@@ -93,9 +93,10 @@ export function mount(container) {
   let detailFriendId = null;
   let addModalOpen = false;
 
-  // Bulk edit ephemeral state
+  // Inline bulk edit ephemeral state
   let bulkMode = false;
-  let selectedIds = new Set();
+  let bulkPinnedIds = null; // Preserves filtered list order while editing in-place
+  let bulkEditedIds = new Set();
 
   // Import UI ephemeral state
   let importText = '';
@@ -172,7 +173,7 @@ export function mount(container) {
     const total = state.friends.length;
     const haloToday = state.friends.filter((f) => hasBlueHaloToday(f, todayKey)).length;
     return `
-      <div class="gp-summary-strip">
+      <div class="gp-summary-strip" id="gp-summary-strip">
         <div class="gp-stat-pill">
           <span class="gp-stat-label">Friends</span>
           <span class="gp-stat-value">${total} <span class="muted-note" style="font-size:0.74rem;">/ ${FRIENDS_LIST_CAP}</span></span>
@@ -517,53 +518,133 @@ export function mount(container) {
     return filtered;
   }
 
-  function renderBulkBar(filtered, visible) {
+  function getDisplayRoster(audit) {
+    if (bulkMode && Array.isArray(bulkPinnedIds)) {
+      const byId = new Map(state.friends.map((f) => [f.id, f]));
+      return bulkPinnedIds.map((id) => byId.get(id)).filter(Boolean);
+    }
+    return getFilteredRoster(audit);
+  }
+
+  function renderBulkBanner() {
     if (!bulkMode) return '';
     return `
-      <div class="gp-bulk-bar">
-        <div class="gp-bulk-head">
-          <span class="section-heading" style="font-size:0.9rem;">☑️ Bulk Edit — ${selectedIds.size} selected</span>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="gp-act-btn" type="button" id="gp-bulk-sel-visible">Select Visible (${visible.length})</button>
-            <button class="gp-act-btn" type="button" id="gp-bulk-sel-filtered">Select All Filtered (${filtered.length})</button>
-            <button class="gp-act-btn" type="button" id="gp-bulk-clear">Clear</button>
+      <div class="gp-bulk-banner">
+        <div class="gp-bulk-banner-info">
+          <span class="section-heading" style="font-size:0.88rem;">
+            ✏️ Inline Bulk Edit Active — <span id="gp-bulk-edited-count">${bulkEditedIds.size}</span> edited
+          </span>
+          <span class="muted-note">
+            Changes save immediately. Cards stay in place while editing — tap hearts/pills or press Tab through Days Left.
+          </span>
+        </div>
+        <button class="btn btn-primary" id="gp-btn-done-bulk" type="button">✓ Done</button>
+      </div>
+    `;
+  }
+
+  function renderBulkRosterRow(f) {
+    const halo = hasBlueHaloToday(f, todayKey);
+    const sent = sentToday(f, todayKey);
+    const isIrl = (f.protectTags || []).includes('irl');
+    const isRaid = f.role === 'raid';
+    const alt = getAltLabel(f);
+    const isEdited = bulkEditedIds.has(f.id);
+
+    const tierButtons = [
+      { tier: 0, label: '0', title: 'New / Unset' },
+      { tier: 1, label: '1♥', title: 'Good Friend' },
+      { tier: 2, label: '2♥', title: 'Great Friend' },
+      { tier: 3, label: '3♥', title: 'Ultra Friend' },
+      { tier: 4, label: '4♥', title: 'Best Friend' },
+      { tier: 5, label: '♾️', title: 'Forever Friend' },
+    ];
+
+    return `
+      <div class="gp-row is-bulk ${halo ? 'has-halo' : ''} ${isEdited ? 'is-edited' : ''}" data-row-id="${f.id}">
+        <div class="gp-row-top">
+          <button class="gp-name-btn" type="button" data-open-detail="${f.id}">
+            <span class="gp-halo-dot" data-row-halo-dot style="${halo ? '' : 'display:none;'}"></span>
+            <span>${escapeHtml(f.name)}</span>
+            ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
+          </button>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <span class="gp-edited-badge" data-row-edited style="${isEdited ? '' : 'display:none;'}">✓ Edited</span>
+            <span class="gp-hearts" data-row-hearts>${renderHearts(f.tier)}</span>
           </div>
         </div>
-        <div class="gp-bulk-controls">
-          <select class="goal-select" id="gp-bulk-tier">
-            <option value="">Set Tier...</option>
-            ${FRIENDSHIP_TIERS.map((ft) => `<option value="${ft.tier}">${ft.name} (${ft.tier})</option>`).join('')}
-          </select>
-          <select class="goal-select" id="gp-bulk-role">
-            <option value="">Set Role...</option>
-            <option value="both">Gift &amp; Raid</option>
-            <option value="gift">Gift Only</option>
-            <option value="raid">Raid-Only</option>
-          </select>
-          <button class="gp-act-btn primary" type="button" id="gp-bulk-apply-selects" ${selectedIds.size === 0 ? 'disabled' : ''}>Apply Tier/Role</button>
+
+        <div class="gp-bulk-controls-row">
+          <div class="gp-tier-strip" role="group" aria-label="Full Friendship Hearts">
+            ${tierButtons
+              .map(
+                (tb) => `
+              <button class="gp-tier-btn ${f.tier === tb.tier ? 'active' : ''}"
+                      type="button" title="${tb.title}"
+                      data-inline-tier="${tb.tier}" data-fid="${f.id}">
+                ${tb.label}
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          <div class="gp-inline-days-wrap">
+            <span class="gp-inline-days-label">Days Left</span>
+            <button class="gp-mini-step" type="button" tabindex="-1" data-inline-days-step="-1" data-fid="${f.id}">−</button>
+            <input class="gp-inline-days" type="number" min="0" max="180" placeholder="–"
+                   data-inline-days-input="${f.id}" value="${f.daysToNext ?? ''}">
+            <button class="gp-mini-step" type="button" tabindex="-1" data-inline-days-step="1" data-fid="${f.id}">+</button>
+          </div>
         </div>
-        <div class="gp-bulk-controls">
-          <button class="gp-act-btn halo" type="button" data-bulk-patch="haloOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🔵 Halo ON</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="haloOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Halo OFF</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="sentOn" ${selectedIds.size === 0 ? 'disabled' : ''}>✉️ Sent Today</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="sentOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Sent</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="holdOn" ${selectedIds.size === 0 ? 'disabled' : ''}>⏳ Holding ON</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="holdOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Holding</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="giftOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🎁 Waiting ON</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="giftOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Clear Waiting</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="luckyOn" ${selectedIds.size === 0 ? 'disabled' : ''}>✨ Lucky ON</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="luckyOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Lucky OFF</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="irlOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🏠 IRL Lock</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="protectOn" ${selectedIds.size === 0 ? 'disabled' : ''}>🛡️ Protect</button>
-          <button class="gp-act-btn" type="button" data-bulk-patch="protectOff" ${selectedIds.size === 0 ? 'disabled' : ''}>Unlock</button>
-          <button class="gp-act-btn danger" type="button" id="gp-bulk-delete" ${selectedIds.size === 0 ? 'disabled' : ''}>🗑️ Delete</button>
+
+        <div class="gp-inline-toggles">
+          <button class="gp-toggle-pill t-gift ${f.hasGiftForMe ? 'active' : ''}" type="button" data-inline-toggle="hasGiftForMe" data-fid="${f.id}">🎁 Pending</button>
+          <button class="gp-toggle-pill t-hold ${f.holdingMyGift ? 'active' : ''}" type="button" data-inline-toggle="holdingMyGift" data-fid="${f.id}">⏳ Holding</button>
+          <button class="gp-toggle-pill t-sent ${sent ? 'active' : ''}" type="button" data-inline-toggle="sentToday" data-fid="${f.id}">✉️ Sent Today</button>
+          <button class="gp-toggle-pill t-halo ${halo ? 'active' : ''}" type="button" data-inline-toggle="blueHaloToday" data-fid="${f.id}">🔵 Halo</button>
+          <button class="gp-toggle-pill t-irl ${isIrl ? 'active' : ''}" type="button" data-inline-toggle="irlLock" data-fid="${f.id}">🏠 IRL</button>
+          <button class="gp-toggle-pill t-lucky ${f.lucky ? 'active' : ''}" type="button" data-inline-toggle="lucky" data-fid="${f.id}">✨ Lucky</button>
+          <button class="gp-toggle-pill t-raid ${isRaid ? 'active' : ''}" type="button" data-inline-toggle="raidOnly" data-fid="${f.id}">⚔️ Raid-Only</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderNormalRosterRow(f) {
+    const halo = hasBlueHaloToday(f, todayKey);
+    const alt = getAltLabel(f);
+    return `
+      <div class="gp-row ${halo ? 'has-halo' : ''}" data-row-id="${f.id}">
+        <div class="gp-row-top">
+          <button class="gp-name-btn" type="button" data-open-detail="${f.id}">
+            ${halo ? '<span class="gp-halo-dot"></span>' : ''}
+            <span>${escapeHtml(f.name)}</span>
+            ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
+          </button>
+          <span class="gp-hearts">${renderHearts(f.tier)}</span>
+        </div>
+        <div class="gp-row-meta">${renderFriendMetaChips(f)}</div>
+        <div class="gp-row-actions">
+          ${!halo ? `<button class="gp-act-btn halo" type="button" data-action="blue_halo" data-fid="${f.id}">🔵 Halo</button>` : ''}
+          ${
+            f.holdingMyGift
+              ? `<button class="gp-act-btn" type="button" data-action="gift_opened_by_them" data-fid="${f.id}">✓ They Opened</button>`
+              : f.role !== 'raid' && !sentToday(f, todayKey)
+                ? `<button class="gp-act-btn" type="button" data-action="send" data-fid="${f.id}">📤 Send</button>`
+                : ''
+          }
+          <button class="gp-act-btn" type="button" data-toggle-protect="${f.id}">
+            ${f.protected ? '🔓 Unlock' : '🛡️ Protect'}
+          </button>
+          <button class="gp-act-btn" type="button" data-open-detail="${f.id}">Edit</button>
         </div>
       </div>
     `;
   }
 
   function renderRosterTab(audit) {
-    const filtered = getFilteredRoster(audit);
+    const filtered = getDisplayRoster(audit);
     const visible = filtered.slice(0, rosterLimit);
 
     const filterChips = [
@@ -590,20 +671,20 @@ export function mount(container) {
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-primary" id="gp-btn-open-add-modal" type="button">➕ Add Friend</button>
             <button class="btn ${bulkMode ? 'btn-add' : ''}" id="gp-btn-toggle-bulk" type="button">
-              ${bulkMode ? '✕ Exit Bulk Edit' : '☑️ Bulk Edit'}
+              ${bulkMode ? '✓ Done Bulk Editing' : '✏️ Bulk Edit'}
             </button>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            ${
+          <div style="display:flex; gap:8px; flex-wrap:wrap;" id="gp-roster-right-actions">
+            <span id="gp-undo-slot">${
               undoStack.size > 0
                 ? `<button class="btn" id="gp-btn-undo" type="button">↩ Undo (${undoStack.size})</button>`
                 : ''
-            }
+            }</span>
             <button class="btn" id="gp-btn-roster-export" type="button">📥 Export CSV</button>
           </div>
         </div>
 
-        ${renderBulkBar(filtered, visible)}
+        ${renderBulkBanner()}
 
         <div class="gp-filter-row">
           <input class="gp-text-input" id="gp-roster-search" type="search" placeholder="Search codename, display name, Niantic ID, or notes..." value="${escapeHtml(rosterQuery)}">
@@ -629,53 +710,13 @@ export function mount(container) {
       <section class="glass-card gp-queue-card">
         <div class="gp-queue-header">
           <h3 class="section-heading">Showing ${visible.length} of ${filtered.length} friend(s)</h3>
-          <span class="muted-note">Tap a name to edit all fields</span>
+          <span class="muted-note">${bulkMode ? 'Tap a name for full details &amp; snapshots' : 'Tap a name to edit all fields'}</span>
         </div>
 
         <div class="gp-list">
           ${
             visible.length
-              ? visible
-                  .map((f) => {
-                    const halo = hasBlueHaloToday(f, todayKey);
-                    const alt = getAltLabel(f);
-                    const checked = selectedIds.has(f.id);
-                    return `
-                    <div class="gp-row ${halo ? 'has-halo' : ''} ${bulkMode && checked ? 'is-selected' : ''}">
-                      <div class="gp-row-top">
-                        <div class="gp-row-check-wrap">
-                          ${
-                            bulkMode
-                              ? `<input class="gp-row-check" type="checkbox" data-bulk-check="${f.id}" ${checked ? 'checked' : ''}>`
-                              : ''
-                          }
-                          <button class="gp-name-btn" type="button" data-open-detail="${f.id}">
-                            ${halo ? '<span class="gp-halo-dot"></span>' : ''}
-                            <span>${escapeHtml(f.name)}</span>
-                            ${alt ? `<span class="gp-alt-name">(${escapeHtml(alt)})</span>` : ''}
-                          </button>
-                        </div>
-                        <span class="gp-hearts">${renderHearts(f.tier)}</span>
-                      </div>
-                      <div class="gp-row-meta">${renderFriendMetaChips(f)}</div>
-                      <div class="gp-row-actions">
-                        ${!halo ? `<button class="gp-act-btn halo" type="button" data-action="blue_halo" data-fid="${f.id}">🔵 Halo</button>` : ''}
-                        ${
-                          f.holdingMyGift
-                            ? `<button class="gp-act-btn" type="button" data-action="gift_opened_by_them" data-fid="${f.id}">✓ They Opened</button>`
-                            : f.role !== 'raid' && !sentToday(f, todayKey)
-                              ? `<button class="gp-act-btn" type="button" data-action="send" data-fid="${f.id}">📤 Send</button>`
-                              : ''
-                        }
-                        <button class="gp-act-btn" type="button" data-toggle-protect="${f.id}">
-                          ${f.protected ? '🔓 Unlock' : '🛡️ Protect'}
-                        </button>
-                        <button class="gp-act-btn" type="button" data-open-detail="${f.id}">Edit</button>
-                      </div>
-                    </div>
-                  `;
-                  })
-                  .join('')
+              ? visible.map((f) => (bulkMode ? renderBulkRosterRow(f) : renderNormalRosterRow(f))).join('')
               : `<div class="gp-empty-state">No friends match your search or filter.</div>`
           }
         </div>
@@ -1195,6 +1236,11 @@ export function mount(container) {
     container.querySelectorAll('[data-gp-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeTab = btn.dataset.gpTab;
+        if (bulkMode && state.activeTab !== 'roster') {
+          bulkMode = false;
+          bulkPinnedIds = null;
+          bulkEditedIds.clear();
+        }
         toastMessage = '';
         persistAndRender();
       });
@@ -1240,7 +1286,7 @@ export function mount(container) {
         if (!window.confirm(`Remove ${target.name} from your tracked friends list?`)) return;
         snapshotForUndo();
         state.friends = state.friends.filter((f) => f.id !== fid);
-        selectedIds.delete(fid);
+        bulkEditedIds.delete(fid);
         setToast(`Removed ${target.name}.`);
         persistAndRender();
       });
@@ -1360,97 +1406,158 @@ export function mount(container) {
     }
 
     // --- Roster Tab Events ---
+    function bindUndoButton() {
+      container.querySelector('#gp-btn-undo')?.addEventListener('click', () => {
+        const prev = undoStack.pop();
+        if (!prev) return;
+        state.friends = prev.friends;
+        state.session = prev.session;
+        setToast('Undid last action.');
+        persistAndRender();
+      });
+    }
+
+    function patchBulkCardDom(fid, { skipInputSync = false } = {}) {
+      const friend = state.friends.find((f) => f.id === fid);
+      const rowEl = container.querySelector(`.gp-row[data-row-id="${fid}"]`);
+      if (friend && rowEl) {
+        const halo = hasBlueHaloToday(friend, todayKey);
+        const sent = sentToday(friend, todayKey);
+        const isIrl = (friend.protectTags || []).includes('irl');
+        const isRaid = friend.role === 'raid';
+        const isEdited = bulkEditedIds.has(fid);
+
+        rowEl.classList.toggle('has-halo', halo);
+        rowEl.classList.toggle('is-edited', isEdited);
+
+        const dot = rowEl.querySelector('[data-row-halo-dot]');
+        if (dot) dot.style.display = halo ? '' : 'none';
+
+        const editedBadge = rowEl.querySelector('[data-row-edited]');
+        if (editedBadge) editedBadge.style.display = isEdited ? '' : 'none';
+
+        const heartsEl = rowEl.querySelector('[data-row-hearts]');
+        if (heartsEl) heartsEl.innerHTML = renderHearts(friend.tier);
+
+        rowEl.querySelectorAll('[data-inline-tier]').forEach((b) => {
+          b.classList.toggle('active', Number(b.dataset.inlineTier) === friend.tier);
+        });
+
+        if (!skipInputSync) {
+          const inp = rowEl.querySelector('[data-inline-days-input]');
+          if (inp) inp.value = friend.daysToNext ?? '';
+        }
+
+        const toggleStates = {
+          hasGiftForMe: friend.hasGiftForMe,
+          holdingMyGift: friend.holdingMyGift,
+          sentToday: sent,
+          blueHaloToday: halo,
+          irlLock: isIrl,
+          lucky: friend.lucky,
+          raidOnly: isRaid,
+        };
+        rowEl.querySelectorAll('[data-inline-toggle]').forEach((b) => {
+          const key = b.dataset.inlineToggle;
+          b.classList.toggle('active', Boolean(toggleStates[key]));
+        });
+      }
+
+      // Patch summary strip, edited count, and Undo button without rebuilding the list
+      const nextAudit = evaluateTrimAudit(state.friends, todayKey, state.settings.thresholds);
+      const summaryEl = container.querySelector('#gp-summary-strip');
+      if (summaryEl) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = renderSummaryStrip(nextAudit).trim();
+        summaryEl.replaceWith(tmp.firstElementChild);
+      }
+
+      const countEl = container.querySelector('#gp-bulk-edited-count');
+      if (countEl) countEl.textContent = String(bulkEditedIds.size);
+
+      const undoSlot = container.querySelector('#gp-undo-slot');
+      if (undoSlot) {
+        undoSlot.innerHTML =
+          undoStack.size > 0
+            ? `<button class="btn" id="gp-btn-undo" type="button">↩ Undo (${undoStack.size})</button>`
+            : '';
+        bindUndoButton();
+      }
+    }
+
+    function commitInlineEdit(fid, field, value, { skipInputSync = false } = {}) {
+      const target = state.friends.find((f) => f.id === fid);
+      if (!target) return;
+      snapshotForUndo();
+      updateFriendById(fid, (f) => applyInlineEdit(f, field, value, todayKey));
+      bulkEditedIds.add(fid);
+      saveGiftState(state);
+      patchBulkCardDom(fid, { skipInputSync });
+    }
+
     container.querySelector('#gp-btn-open-add-modal')?.addEventListener('click', () => {
       addModalOpen = true;
       render();
     });
 
-    container.querySelector('#gp-btn-toggle-bulk')?.addEventListener('click', () => {
+    const toggleBulkMode = () => {
       bulkMode = !bulkMode;
-      if (!bulkMode) selectedIds.clear();
+      if (bulkMode) {
+        bulkPinnedIds = getFilteredRoster(audit).map((f) => f.id);
+        bulkEditedIds.clear();
+      } else {
+        const count = bulkEditedIds.size;
+        bulkPinnedIds = null;
+        bulkEditedIds.clear();
+        if (count > 0) setToast(`Saved inline edits for ${count} friend(s).`);
+      }
       render();
-    });
-
-    container.querySelectorAll('[data-bulk-check]').forEach((chk) => {
-      chk.addEventListener('change', () => {
-        const fid = chk.dataset.bulkCheck;
-        if (chk.checked) selectedIds.add(fid);
-        else selectedIds.delete(fid);
-        render();
-      });
-    });
-
-    container.querySelector('#gp-bulk-sel-visible')?.addEventListener('click', () => {
-      const filtered = getFilteredRoster(audit);
-      filtered.slice(0, rosterLimit).forEach((f) => selectedIds.add(f.id));
-      render();
-    });
-    container.querySelector('#gp-bulk-sel-filtered')?.addEventListener('click', () => {
-      const filtered = getFilteredRoster(audit);
-      filtered.forEach((f) => selectedIds.add(f.id));
-      render();
-    });
-    container.querySelector('#gp-bulk-clear')?.addEventListener('click', () => {
-      selectedIds.clear();
-      render();
-    });
-
-    container.querySelector('#gp-bulk-apply-selects')?.addEventListener('click', () => {
-      const tierVal = container.querySelector('#gp-bulk-tier')?.value;
-      const roleVal = container.querySelector('#gp-bulk-role')?.value;
-      if (tierVal === '' && roleVal === '') return;
-      snapshotForUndo();
-      const res = applyBulkEdit(
-        state.friends,
-        [...selectedIds],
-        {
-          tier: tierVal === '' ? undefined : Number(tierVal),
-          role: roleVal || undefined,
-        },
-        todayKey
-      );
-      state.friends = res.friends;
-      setToast(`Updated ${res.updatedCount} friend(s).`);
-      persistAndRender();
-    });
-
-    const BULK_PATCH_MAP = {
-      haloOn: { blueHaloToday: true },
-      haloOff: { blueHaloToday: false },
-      sentOn: { sentToday: true },
-      sentOff: { sentToday: false },
-      holdOn: { holdingMyGift: true },
-      holdOff: { holdingMyGift: false },
-      giftOn: { hasGiftForMe: true },
-      giftOff: { hasGiftForMe: false },
-      luckyOn: { lucky: true },
-      luckyOff: { lucky: false },
-      irlOn: { addProtectTag: 'irl' },
-      protectOn: { protected: true },
-      protectOff: { protected: false },
     };
+    container.querySelector('#gp-btn-toggle-bulk')?.addEventListener('click', toggleBulkMode);
+    container.querySelector('#gp-btn-done-bulk')?.addEventListener('click', toggleBulkMode);
 
-    container.querySelectorAll('[data-bulk-patch]').forEach((btn) => {
+    // Inline Bulk Edit Controls (zero-jump in-place patching)
+    container.querySelectorAll('[data-inline-tier][data-fid]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const patch = BULK_PATCH_MAP[btn.dataset.bulkPatch];
-        if (!patch || selectedIds.size === 0) return;
-        snapshotForUndo();
-        const res = applyBulkEdit(state.friends, [...selectedIds], patch, todayKey);
-        state.friends = res.friends;
-        setToast(`Applied bulk update to ${res.updatedCount} friend(s).`);
-        persistAndRender();
+        commitInlineEdit(btn.dataset.fid, 'tier', Number(btn.dataset.inlineTier));
       });
     });
 
-    container.querySelector('#gp-bulk-delete')?.addEventListener('click', () => {
-      if (selectedIds.size === 0) return;
-      if (!window.confirm(`Delete ${selectedIds.size} selected friend(s) from your tracked list?`)) return;
-      snapshotForUndo();
-      const count = selectedIds.size;
-      state.friends = state.friends.filter((f) => !selectedIds.has(f.id));
-      selectedIds.clear();
-      setToast(`Deleted ${count} friend(s).`);
-      persistAndRender();
+    container.querySelectorAll('[data-inline-days-step][data-fid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fid = btn.dataset.fid;
+        const delta = Number(btn.dataset.inlineDaysStep);
+        const cur = state.friends.find((f) => f.id === fid);
+        if (!cur) return;
+        const base = cur.daysToNext === null || cur.daysToNext === undefined ? (delta > 0 ? 0 : 1) : cur.daysToNext;
+        const nextVal = Math.max(0, Math.min(180, base + delta));
+        commitInlineEdit(fid, 'daysToNext', nextVal);
+      });
+    });
+
+    container.querySelectorAll('[data-inline-days-input]').forEach((input) => {
+      input.addEventListener('change', () => {
+        commitInlineEdit(input.dataset.inlineDaysInput, 'daysToNext', input.value, { skipInputSync: true });
+      });
+    });
+
+    container.querySelectorAll('[data-inline-toggle][data-fid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fid = btn.dataset.fid;
+        const field = btn.dataset.inlineToggle;
+        const cur = state.friends.find((f) => f.id === fid);
+        if (!cur) return;
+        const currentStateMap = {
+          hasGiftForMe: cur.hasGiftForMe,
+          holdingMyGift: cur.holdingMyGift,
+          sentToday: sentToday(cur, todayKey),
+          blueHaloToday: hasBlueHaloToday(cur, todayKey),
+          irlLock: (cur.protectTags || []).includes('irl'),
+          lucky: cur.lucky,
+          raidOnly: cur.role === 'raid',
+        };
+        commitInlineEdit(fid, field, !currentStateMap[field]);
+      });
     });
 
     const rosterSearchEl = container.querySelector('#gp-roster-search');
@@ -1458,6 +1565,7 @@ export function mount(container) {
       rosterSearchEl.addEventListener('input', () => {
         rosterQuery = rosterSearchEl.value;
         rosterLimit = 50;
+        if (bulkMode) bulkPinnedIds = getFilteredRoster(audit).map((f) => f.id);
         const caret = rosterSearchEl.selectionStart;
         render();
         const nextEl = container.querySelector('#gp-roster-search');
@@ -1470,6 +1578,7 @@ export function mount(container) {
 
     container.querySelector('#gp-roster-sort')?.addEventListener('change', (e) => {
       rosterSort = e.target.value;
+      if (bulkMode) bulkPinnedIds = getFilteredRoster(audit).map((f) => f.id);
       render();
     });
 
@@ -1477,6 +1586,7 @@ export function mount(container) {
       btn.addEventListener('click', () => {
         rosterFilter = btn.dataset.rosterFilter;
         rosterLimit = 50;
+        if (bulkMode) bulkPinnedIds = getFilteredRoster(audit).map((f) => f.id);
         render();
       });
     });
@@ -1595,7 +1705,8 @@ export function mount(container) {
       seeded.settings = state.settings;
       seeded.activeTab = state.activeTab;
       state = seeded;
-      selectedIds.clear();
+      bulkPinnedIds = null;
+      bulkEditedIds.clear();
       setToast(`Loaded initial seed (${state.friends.length} friends).`);
       persistAndRender();
     });
@@ -1711,6 +1822,9 @@ export function mount(container) {
 
         snapshotForUndo();
         state.friends.unshift(friend);
+        if (bulkMode && Array.isArray(bulkPinnedIds)) {
+          bulkPinnedIds.unshift(friend.id);
+        }
         addModalOpen = false;
         setToast(`Added ${name}.`);
         persistAndRender();
@@ -1852,7 +1966,7 @@ export function mount(container) {
         if (!window.confirm(`Remove ${target.name} from your tracked friends list?`)) return;
         snapshotForUndo();
         state.friends = state.friends.filter((f) => f.id !== detailFriendId);
-        selectedIds.delete(detailFriendId);
+        bulkEditedIds.delete(detailFriendId);
         detailFriendId = null;
         setToast(`Removed ${target.name}.`);
         persistAndRender();
